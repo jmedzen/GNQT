@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GNQT 經文分段查詢</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>GNQT 經文分段查詢</h1>
+    <span id="backendBadge" class="badge">連線中…</span>
+    <div class="spacer"></div>
+    <button id="exportProject" type="button" class="ghost">匯出專案</button>
+    <label class="ghost button">匯入專案<input id="importProject" type="file" accept=".json,application/json" hidden></label>
+    <button id="resetAll" type="button" class="ghost danger">清除全部</button>
+  </header>
+
+  <main>
+    <!-- 1. 經文 -->
+    <section class="panel" id="step1">
+      <h2><span class="step">1</span>貼上經文並分段</h2>
+      <div class="row">
+        <label class="grow">經名（文章標題）
+          <input id="title" type="text" placeholder="例如：般若波羅蜜多心經">
+        </label>
+        <label class="button ghost">讀取文字檔<input id="loadFile" type="file" accept=".txt,.md,text/plain" hidden></label>
+      </div>
+      <label>經文
+        <textarea id="sourceText" rows="10" placeholder="把經文貼在這裡。空行會被當作段落分隔。"></textarea>
+      </label>
+      <div class="row options">
+        <label>分段方式
+          <select id="segMode">
+            <option value="paragraph">按段落（空行）</option>
+            <option value="sentence">按句子湊成固定長度</option>
+            <option value="line">每行一段</option>
+            <option value="delimiter">按自訂分隔符號</option>
+          </select>
+        </label>
+        <label>每段最多字數
+          <input id="maxChars" type="number" min="0" step="10" value="300">
+        </label>
+        <label id="delimiterWrap" hidden>分隔符號
+          <input id="delimiter" type="text" value="|" size="4">
+        </label>
+        <span id="sourceCount" class="muted"></span>
+        <div class="spacer"></div>
+        <button id="doSegment" type="button" class="primary">分段</button>
+      </div>
+      <p class="muted small">「每段最多字數」設 0 表示不限制；超過的段落會在句號、問號等處切開。分段後仍可在下面逐段調整。</p>
+    </section>
+
+    <!-- 2. 查詢 -->
+    <section class="panel" id="step2">
+      <h2><span class="step">2</span>送到 Gemini Notebook</h2>
+      <div class="row">
+        <label class="grow">筆記本
+          <select id="notebookSelect"><option value="">（讀取中…）</option></select>
+        </label>
+        <button id="refreshNotebooks" type="button" class="ghost">重新讀取</button>
+        <label class="grow">或直接輸入筆記本 ID／別名
+          <input id="notebookId" type="text" placeholder="例如 abc123… 或 nlm alias 設定的名稱">
+        </label>
+      </div>
+      <p id="notebookError" class="error" hidden></p>
+
+      <details id="promptBox" open>
+        <summary>每段的提示（可修改）</summary>
+        <textarea id="promptTemplate" rows="9"></textarea>
+        <div class="row">
+          <span class="muted small">可用的代換：{segment} 本段經文、{index} 第幾段、{total} 總段數、{title} 經名、{prev} 上一段經文、{next} 下一段經文</span>
+          <div class="spacer"></div>
+          <button id="resetPrompt" type="button" class="ghost">還原預設提示</button>
+        </div>
+        <details>
+          <summary class="small">預覽第一段實際送出的內容</summary>
+          <pre id="promptPreview" class="preview"></pre>
+        </details>
+      </details>
+
+      <div class="row options">
+        <label class="check"><input id="continueConversation" type="checkbox"> 各段接續在同一個對話裡（讓後面的段落看得到前面的問答）</label>
+        <label>同時送出
+          <select id="concurrency">
+            <option value="1">1 段</option>
+            <option value="2">2 段</option>
+            <option value="3">3 段</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="row actions">
+        <button id="runPending" type="button" class="primary">送出尚未完成的段落</button>
+        <button id="runAll" type="button">全部重新送出</button>
+        <button id="stopRun" type="button" class="danger" disabled>停止</button>
+        <div class="spacer"></div>
+        <span id="progressText" class="muted"></span>
+      </div>
+      <progress id="progress" value="0" max="1" hidden></progress>
+
+      <div class="row segbar">
+        <strong id="segCount">尚未分段</strong>
+        <div class="spacer"></div>
+        <button id="addSegment" type="button" class="ghost">＋ 新增一段</button>
+      </div>
+      <ol id="segments" class="segments"></ol>
+    </section>
+
+    <!-- 3. 文章 -->
+    <section class="panel" id="step3">
+      <h2><span class="step">3</span>合併成文章</h2>
+      <div class="row options">
+        <label>段落標題
+          <select id="headingStyle">
+            <option value="number">第一段、第二段…</option>
+            <option value="excerpt">經文開頭幾個字</option>
+            <option value="none">不加標題</option>
+          </select>
+        </label>
+        <label class="check"><input id="includeOriginal" type="checkbox" checked> 每段前引用原經文</label>
+        <label class="check"><input id="stripCitations" type="checkbox" checked> 移除 [1] 這類引用標記</label>
+      </div>
+      <label>前言（可留空）
+        <textarea id="intro" rows="3" placeholder="會放在標題下、第一段之前。"></textarea>
+      </label>
+      <div class="row actions">
+        <button id="doMerge" type="button" class="primary">合併</button>
+        <div class="spacer"></div>
+        <button id="copyArticle" type="button" class="ghost">複製</button>
+        <button id="downloadMd" type="button" class="ghost">下載 .md</button>
+        <button id="downloadTxt" type="button" class="ghost">下載 .txt</button>
+      </div>
+      <p id="mergeNote" class="muted small"></p>
+      <textarea id="article" rows="18" placeholder="按「合併」後，文章會出現在這裡，也可以直接修改。"></textarea>
+    </section>
+  </main>
+
+  <template id="segmentTemplate">
+    <li class="segment">
+      <div class="seghead">
+        <span class="segno"></span>
+        <span class="segchars muted small"></span>
+        <span class="status"></span>
+        <div class="spacer"></div>
+        <button type="button" data-act="up" title="上移">↑</button>
+        <button type="button" data-act="down" title="下移">↓</button>
+        <button type="button" data-act="split" title="從游標位置拆成兩段">在游標處拆開</button>
+        <button type="button" data-act="merge" title="和下一段合併">併入下一段</button>
+        <button type="button" data-act="delete" class="danger" title="刪除這一段">刪除</button>
+      </div>
+      <textarea class="segtext" rows="3"></textarea>
+      <div class="answerhead">
+        <span class="muted small">回答</span>
+        <div class="spacer"></div>
+        <button type="button" data-act="run" class="small-btn">送出這一段</button>
+      </div>
+      <p class="segerror error" hidden></p>
+      <textarea class="answer" rows="4" placeholder="尚未取得回答。也可以直接在這裡貼上或修改。"></textarea>
+    </li>
+  </template>
+
+  <script src="/core.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
