@@ -1,0 +1,9 @@
+.git
+.env
+tests
+__pycache__
+*.pyc
+*.gnqt.json
+cookies*.txt
+README.md
+start.sh

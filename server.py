@@ -5,6 +5,10 @@
   python3 server.py                 # 真正查詢 Gemini Notebook（需先 nlm login）
   python3 server.py --backend mock  # 模擬回答，不連網，測試用
 
+設定 GNQT_PASSWORD 環境變數（或 --password）就會要求輸入密碼（HTTP Basic，帳號隨意）。
+聽本機以外的位址（例如 Docker 裡的 0.0.0.0）時，沒設密碼會拒絕啟動，
+除非另外設 GNQT_ALLOW_NO_PASSWORD=1（例如前面已有會驗證身分的反向代理）。
+
 然後用瀏覽器開 http://127.0.0.1:8765
 只用 Python 標準函式庫，相容 Python 3.8+。
 """
@@ -12,10 +16,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
 import json
 import mimetypes
 import os
 import sys
+import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,8 +41,12 @@ STATIC_FILES = {
 MAX_BODY = 2 * 1024 * 1024
 
 
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 class Handler(BaseHTTPRequestHandler):
     backend: Backend = None  # type: ignore[assignment]
+    password: str = ""
     server_version = "GNQT/1.0"
 
     def log_message(self, fmt, *args):
@@ -64,12 +75,41 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        host = self.headers.get("Host", "")
-        return origin in ("http://" + host, "https://" + host)
+        hosts = [self.headers.get("Host", "")]
+        fwd = self.headers.get("X-Forwarded-Host")
+        if fwd:
+            hosts.append(fwd.split(",")[0].strip())
+        return any(origin in ("http://" + h, "https://" + h) for h in hosts if h)
+
+    def _authorized(self) -> bool:
+        if not self.password:
+            return True
+        header = self.headers.get("Authorization", "")
+        if header.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(header[6:].strip()).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                decoded = ""
+            supplied = decoded.split(":", 1)[1] if ":" in decoded else ""
+            if hmac.compare_digest(supplied.encode("utf-8"), self.password.encode("utf-8")):
+                return True
+            time.sleep(1)  # 放慢猜密碼
+        body = "需要密碼。".encode("utf-8")
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="GNQT", charset="UTF-8"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return False
 
     # -------------------------------------------------- routes
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/healthz":
+            return self._send_json({"ok": True})
+        if not self._authorized():
+            return
         if path in STATIC_FILES:
             return self._send_static(STATIC_FILES[path])
         if path == "/api/config":
@@ -83,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if not self._authorized():
+            return
         if not self._same_origin():
             return self._send_json({"error": "forbidden"}, 403)
         if path != "/api/query":
@@ -121,8 +163,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def make_server(backend: Backend, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"backend": backend})
+def make_server(
+    backend: Backend, host: str = "127.0.0.1", port: int = 8765, password: str = ""
+) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"backend": backend, "password": password or ""})
     return ThreadingHTTPServer((host, port), handler)
 
 
@@ -130,7 +174,10 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="GNQT：經文分段送 Gemini Notebook 並合併成文章")
     p.add_argument("--backend", choices=["nlm", "mock"], default=os.environ.get("GNQT_BACKEND", "nlm"),
                    help="nlm＝真正查詢（預設）；mock＝模擬回答")
-    p.add_argument("--host", default="127.0.0.1", help="監聽位址（預設只給本機用）")
+    p.add_argument("--host", default=os.environ.get("GNQT_HOST", "127.0.0.1"),
+                   help="監聽位址（預設只給本機用；Docker 裡用 0.0.0.0）")
+    p.add_argument("--password", default=os.environ.get("GNQT_PASSWORD", ""),
+                   help="存取密碼（也可用 GNQT_PASSWORD 環境變數）")
     p.add_argument("--port", type=int, default=int(os.environ.get("GNQT_PORT", "8765")))
     p.add_argument("--profile", default=os.environ.get("NLM_PROFILE"), help="nlm 的帳號設定檔名稱")
     p.add_argument("--nlm-bin", default=None, help="nlm 指令的完整路徑")
@@ -139,6 +186,11 @@ def main(argv=None) -> int:
     p.add_argument("--open", action="store_true", help="啟動後自動開瀏覽器")
     args = p.parse_args(argv)
 
+    if args.host not in LOOPBACK_HOSTS and not args.password and os.environ.get("GNQT_ALLOW_NO_PASSWORD") != "1":
+        print("錯誤：監聽 {} 時必須設定密碼（GNQT_PASSWORD）。".format(args.host), file=sys.stderr)
+        print("如果前面已有會驗證身分的反向代理，可設 GNQT_ALLOW_NO_PASSWORD=1 略過。", file=sys.stderr)
+        return 2
+
     backend = make_backend(
         args.backend,
         profile=args.profile,
@@ -146,9 +198,9 @@ def main(argv=None) -> int:
         timeout=args.timeout,
         mock_delay=args.mock_delay,
     )
-    srv = make_server(backend, args.host, args.port)
-    url = "http://{}:{}".format(args.host, args.port)
-    print("GNQT 已啟動：{}（後端：{}）".format(url, backend.name))
+    srv = make_server(backend, args.host, args.port, args.password)
+    url = "http://{}:{}".format("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host, args.port)
+    print("GNQT 已啟動：{}（後端：{}{}）".format(url, backend.name, "，需要密碼" if args.password else ""), flush=True)
     if backend.name == "nlm" and not getattr(backend, "nlm_bin", None):
         print("警告：找不到 nlm 指令，請先安裝 notebooklm-mcp-cli 並執行 nlm login。")
     print("按 Ctrl+C 結束。")

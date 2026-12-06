@@ -1,0 +1,21 @@
+# 用法：
+#   cp .env.example .env   # 編輯 .env，至少設定 GNQT_PASSWORD
+#   docker compose up -d --build
+services:
+  gnqt:
+    build: .
+    image: gnqt:latest
+    container_name: gnqt
+    restart: unless-stopped
+    ports:
+      - "${GNQT_BIND:-0.0.0.0}:${GNQT_PUBLISH_PORT:-8765}:8765"
+    environment:
+      GNQT_PASSWORD: ${GNQT_PASSWORD:?請在 .env 裡設定 GNQT_PASSWORD}
+      GNQT_BACKEND: ${GNQT_BACKEND:-nlm}
+      NLM_PROFILE: ${NLM_PROFILE:-}
+      TZ: ${TZ:-Asia/Taipei}
+    volumes:
+      - gnqt-data:/data
+
+volumes:
+  gnqt-data:

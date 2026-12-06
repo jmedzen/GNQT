@@ -1,4 +1,5 @@
 """執行：python3 -m unittest discover -s tests -v （在專案根目錄）"""
+import base64
 import json
 import os
 import sys
@@ -136,6 +137,70 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.req("/api/query", {"notebook_id": "", "prompt": "x"})[0], 502)
         self.assertEqual(self.req("/api/query", {"prompt": "x"}, {"Origin": "https://evil.example"})[0], 403)
         self.assertEqual(self.req("/api/nothing", {})[0], 404)
+
+
+class PasswordTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = make_server(MockBackend(delay=0), "127.0.0.1", 0, password="蓮花-secret")
+        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def get(self, path, pw=None, body=None):
+        h = {"Content-Type": "application/json"}
+        if pw is not None:
+            h["Authorization"] = "Basic " + base64.b64encode(("any:" + pw).encode("utf-8")).decode()
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.base + path, data=data, headers=h)) as r:
+                return r.status, r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers
+
+    def test_requires_password(self):
+        status, headers = self.get("/")
+        self.assertEqual(status, 401)
+        self.assertIn("Basic", headers["WWW-Authenticate"])
+        self.assertEqual(self.get("/api/notebooks", pw="wrong")[0], 401)
+        self.assertEqual(self.get("/api/query", body={"notebook_id": "n", "prompt": "p"})[0], 401)
+
+    def test_correct_password(self):
+        self.assertEqual(self.get("/", pw="蓮花-secret")[0], 200)
+        self.assertEqual(self.get("/api/query", pw="蓮花-secret", body={"notebook_id": "n", "prompt": "p"})[0], 200)
+
+    def test_healthz_open(self):
+        self.assertEqual(self.get("/healthz")[0], 200)
+
+
+class StartupTest(unittest.TestCase):
+    def test_refuses_public_bind_without_password(self):
+        import server
+        env = dict(os.environ)
+        os.environ.pop("GNQT_PASSWORD", None)
+        os.environ.pop("GNQT_ALLOW_NO_PASSWORD", None)
+        try:
+            self.assertEqual(server.main(["--backend", "mock", "--host", "0.0.0.0", "--port", "0"]), 2)
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+
+
+class LoginHintTest(unittest.TestCase):
+    def test_login_hint_override(self):
+        os.environ["FAKE_NLM_MODE"] = "auth"
+        os.environ["GNQT_LOGIN_HINT"] = "請照 README 重新登入"
+        try:
+            with self.assertRaises(BackendError) as cm:
+                NlmBackend(nlm_bin=FAKE_NLM).query("nb", "Q")
+            self.assertEqual(cm.exception.hint, "請照 README 重新登入")
+        finally:
+            os.environ.pop("GNQT_LOGIN_HINT")
+            os.environ["FAKE_NLM_MODE"] = "ok"
 
 
 if __name__ == "__main__":

@@ -207,7 +207,12 @@ class NlmBackend(Backend):
                 detail or "請在終端機手動執行同樣的 nlm 指令看看錯誤訊息。",
             )
         if isinstance(data, dict) and (data.get("status") == "error" or ("error" in data and "answer" not in data)):
-            raise BackendError(str(data.get("error") or "nlm 回報錯誤"), data.get("hint"))
+            msg = str(data.get("error") or "nlm 回報錯誤")
+            hint = data.get("hint")
+            login_hint = os.environ.get("GNQT_LOGIN_HINT")
+            if login_hint and "login" in (msg + " " + str(hint or "")).lower():
+                hint = login_hint
+            raise BackendError(msg, hint)
         if proc.returncode != 0:
             raise BackendError("nlm 執行失敗（結束碼 {}）。".format(proc.returncode), err.strip()[-500:] or None)
         return data

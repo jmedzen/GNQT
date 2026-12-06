@@ -1,6 +1,8 @@
 // 網頁介面端到端測試：啟動模擬後端的伺服器，用 jsdom 操作真正的頁面。
 // 需要 jsdom：  npm install --prefix /tmp/uitest jsdom
 // 執行：        NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
+// 測已在跑的伺服器（例如 Docker 模擬模式）：
+//   GNQT_E2E_BASE=http://127.0.0.1:8765 GNQT_E2E_PASSWORD=密碼 NODE_PATH=... node tests/ui_e2e.js
 const assert = require("assert");
 const path = require("path");
 const { spawn } = require("child_process");
@@ -8,7 +10,12 @@ const { JSDOM, VirtualConsole } = require("jsdom");
 
 const ROOT = path.resolve(__dirname, "..");
 const PORT = 18000 + Math.floor(Math.random() * 1000);
-const BASE = `http://127.0.0.1:${PORT}`;
+const EXTERNAL = process.env.GNQT_E2E_BASE;
+const BASE = EXTERNAL || `http://127.0.0.1:${PORT}`;
+const AUTH = process.env.GNQT_E2E_PASSWORD
+  ? { Authorization: "Basic " + Buffer.from("e2e:" + process.env.GNQT_E2E_PASSWORD).toString("base64") }
+  : {};
+const authFetch = (u, o = {}) => fetch(u, { ...o, headers: { ...(o.headers || {}), ...AUTH } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitFor(fn, label, timeout = 15000) {
@@ -21,16 +28,22 @@ async function waitFor(fn, label, timeout = 15000) {
 }
 
 async function main() {
-  const srv = spawn("python3", ["server.py", "--backend", "mock", "--mock-delay", "0.05", "--port", String(PORT)], {
+  const srv = EXTERNAL ? { kill() {} } : spawn("python3", ["server.py", "--backend", "mock", "--mock-delay", "0.05", "--port", String(PORT)], {
     cwd: ROOT, env: { ...process.env, GNQT_QUIET: "1" }, stdio: ["ignore", "pipe", "inherit"],
   });
   let queries = 0;
   try {
     for (let i = 0; i < 100; i++) {
-      try { await fetch(BASE + "/api/config"); break; } catch (e) { await sleep(100); }
+      try { await authFetch(BASE + "/api/config"); break; } catch (e) { await sleep(100); }
     }
 
-    const html = await (await fetch(BASE + "/")).text();
+    let html = await (await authFetch(BASE + "/")).text();
+    // 把外部 script 換成內嵌內容（這樣受密碼保護時也能載入）
+    for (const name of ["core.js", "app.js"]) {
+      const code = await (await authFetch(BASE + "/" + name)).text();
+      assert.ok(code.length > 100, name);
+      html = html.replace(`<script src="/${name}"></script>`, () => `<script>${code}</script>`);
+    }
     const dialogs = [];
     // jsdom 不支援下載連結的導覽，略過那個訊息
     const vc = new VirtualConsole();
@@ -40,12 +53,11 @@ async function main() {
       url: BASE + "/",
       virtualConsole: vc,
       runScripts: "dangerously",
-      resources: "usable",
       pretendToBeVisual: true,
       beforeParse(win) {
         win.fetch = (u, o) => {
           if (String(u).includes("/api/query")) queries++;
-          return fetch(new URL(u, BASE), o);
+          return authFetch(new URL(u, BASE), o);
         };
         win.AbortController = AbortController;
         win.alert = (m) => dialogs.push(m);

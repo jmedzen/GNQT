@@ -1,0 +1,41 @@
+# GNQT：經文分段送 Gemini Notebook 並合併成文章
+FROM python:3.12-slim
+
+# 要安裝的 notebooklm-mcp-cli 版本；INSTALL_NLM=false 可做出只有模擬模式的映像檔
+ARG NLM_VERSION=0.16.10
+ARG INSTALL_NLM=true
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # nlm 的登入資料放在 /data/nlm（掛 volume，重開不會不見）
+    NOTEBOOKLM_MCP_CLI_PATH=/data/nlm \
+    # 容器裡沒有系統鑰匙圈，登入資料用檔案保存
+    NLM_AUTH_STORAGE=file \
+    # 容器裡沒有瀏覽器，關掉需要瀏覽器的自動重新登入
+    NOTEBOOKLM_DISABLE_HEADLESS_REFRESH=1 \
+    GNQT_HOST=0.0.0.0 \
+    GNQT_PORT=8765 \
+    GNQT_BACKEND=nlm \
+    GNQT_LOGIN_HINT="登入失效了：請在伺服器上照 README 的「在伺服器上登入 Google」重新匯入 cookies。"
+
+RUN if [ "$INSTALL_NLM" = "true" ]; then \
+        pip install "notebooklm-mcp-cli==${NLM_VERSION}"; \
+    fi \
+    && useradd --create-home --uid 1000 gnqt \
+    && mkdir -p /data/nlm \
+    && chown -R gnqt:gnqt /data \
+    && chmod 700 /data/nlm
+
+WORKDIR /app
+COPY server.py gnqt_backends.py ./
+COPY static ./static
+
+USER gnqt
+VOLUME ["/data"]
+EXPOSE 8765
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('GNQT_PORT','8765'), timeout=4)" || exit 1
+
+CMD ["python3", "server.py"]

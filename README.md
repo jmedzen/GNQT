@@ -6,9 +6,86 @@
 貼上經文 → 分段（可手動調整）→ 逐段問 Gemini Notebook → 合併成文章 → 下載 .md / .txt
 ```
 
-伺服器只在你自己的電腦上跑（預設只聽 `127.0.0.1`），查詢透過社群工具 [notebooklm-mcp-cli](https://github.com/jacob-bd/gemini-notebook-mcp-cli) 的 `nlm` 指令完成。伺服器本身只用 Python 標準函式庫，不需要另外安裝套件。
+查詢透過社群工具 [notebooklm-mcp-cli](https://github.com/jacob-bd/gemini-notebook-mcp-cli) 的 `nlm` 指令完成。伺服器本身只用 Python 標準函式庫，不需要另外安裝套件。
 
-## 在 Mac 上安裝
+有兩種用法：
+
+- **用 Docker 放在自己的伺服器上**：任何裝置用瀏覽器打開就能用，有密碼保護。見下面「[用 Docker 架在伺服器上](#用-docker-架在伺服器上)」。
+- **直接在 Mac 上跑**：只有這台 Mac 能用。見「[在 Mac 上直接執行](#在-mac-上直接執行)」。
+
+## 用 Docker 架在伺服器上
+
+### 1. 下載並設定密碼
+
+```bash
+git clone https://github.com/jmedzen/gnqt.git
+cd gnqt
+cp .env.example .env
+```
+
+編輯 `.env`，把 `GNQT_PASSWORD` 改成你自己的長密碼。沒有設定密碼時容器不會啟動。
+
+### 2. 啟動
+
+```bash
+docker compose up -d --build
+```
+
+用瀏覽器打開 `http://伺服器位址:8765`，帳號隨便填，密碼填 `.env` 裡設定的。看記錄用 `docker compose logs -f`。
+
+這時還沒登入 Google，介面會顯示讀不到筆記本清單。想先試介面，可以在 `.env` 裡把 `GNQT_BACKEND` 改成 `mock`（模擬回答），再執行一次 `docker compose up -d`。
+
+### 3. 在伺服器上登入 Google（只要做一次）
+
+伺服器沒有螢幕和瀏覽器，不能用一般的 `nlm login`。這裡用 nlm 本身提供的「匯入 cookies」登入方式（`nlm login --manual`）：從你平常用的電腦上，把已登入的 Gemini Notebook 網頁的 cookies 複製出來，交給伺服器上的 nlm。
+
+1. 在你的電腦上用 Chrome 打開 <https://notebooklm.google.com>，用要使用的 Google 帳號登入，確認看得到筆記本。
+2. 按 `⌥⌘I`（Windows 是 `F12`）打開開發者工具，切到 **Network（網路）** 分頁，然後重新整理網頁。
+3. 在清單最上面找到 `notebooklm.google.com` 那一筆，按右鍵，選 **Copy → Copy as cURL**。
+4. 把複製到的內容貼進一個純文字檔，存成 `cookies.txt`，傳到伺服器上的 `gnqt` 資料夾（例如用 `scp`）。
+5. 在伺服器的 `gnqt` 資料夾執行：
+
+   ```bash
+   docker compose exec -T gnqt sh -c 'cat > /tmp/cookies.txt' < cookies.txt
+   docker compose exec gnqt nlm login --manual --file /tmp/cookies.txt
+   docker compose exec gnqt rm /tmp/cookies.txt
+   rm cookies.txt
+   ```
+
+6. 確認登入成功、看得到筆記本：
+
+   ```bash
+   docker compose exec gnqt nlm login --check
+   docker compose exec gnqt nlm notebook list
+   ```
+
+回到網頁按「重新讀取」，就能選筆記本了。
+
+`cookies.txt` 也可以用瀏覽器擴充功能（例如 Get cookies.txt LOCALLY）匯出的 Netscape 格式，nlm 都看得懂。
+
+**請注意：** 這份 cookies 等於你的 Google 登入，拿到的人就能用你的帳號。不要寄給別人，匯入後立刻刪掉。登入資料會存在 Docker volume `gnqt-data` 裡，重開容器或更新程式都不會不見；所以這台伺服器本身也要顧好。
+
+登入通常可以用好幾個星期。哪天查詢出現「登入失效」，再做一次第 3 步就好。
+
+### 4. 從外面連進來
+
+- 一定要設 `GNQT_PASSWORD`。密碼用 HTTP Basic 方式傳送，沒有 HTTPS 時等於明碼，所以要從外網連，請放在有 HTTPS 的反向代理後面（Caddy、Nginx Proxy Manager、Cloudflare Tunnel 等）。
+- 只透過反向代理連時，把 `.env` 的 `GNQT_BIND` 改成 `127.0.0.1`，就不會直接對外開放 8765 埠。
+- 每段查詢最多可能等到 3 分鐘，反向代理的讀取逾時請設 240 秒以上（Nginx 是 `proxy_read_timeout 240s;`）。
+- notebooklm-mcp-cli 的文件寫明，放在 VPS、容器裡遠端使用不是它正式支援的方式，Google 也可能隨時要求重新登入。
+
+### 更新
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+要換 notebooklm-mcp-cli 的版本：`docker compose build --build-arg NLM_VERSION=新版本號`，再 `docker compose up -d`。
+
+## 在 Mac 上直接執行
+
+### 安裝
 
 1. **安裝 uv**（用來安裝 `nlm`；它會自己準備 `nlm` 需要的 Python 3.11 以上版本）
 
@@ -40,7 +117,7 @@
    cd gnqt
    ```
 
-## 執行
+### 執行
 
 ```bash
 python3 server.py --open
@@ -58,7 +135,7 @@ python3 server.py --backend mock --open
 
 也可以用 `./start.sh`（真正查詢）或 `./start.sh mock`（模擬）。
 
-### 常用選項
+### 常用選項（直接執行時）
 
 | 選項 | 說明 |
 |---|---|
@@ -103,7 +180,7 @@ python3 server.py --backend mock --open
 ## 注意事項
 
 - notebooklm-mcp-cli 是社群做的非官方工具，用的是 Google 未公開的介面，Google 改版時可能暫時失效；遇到問題先試 `uv tool upgrade notebooklm-mcp-cli` 和 `nlm login`。
-- 登入資訊存在這台 Mac 上，所以這個工具要在 Mac 上直接執行，不適合包進 Docker。
+- 直接在 Mac 上跑時，登入資訊存在這台 Mac 上（可能用鑰匙圈加密），沒辦法直接搬進 Docker；Docker 版請照上面第 3 步另外登入。
 - 查詢失敗時，畫面會顯示 `nlm` 回報的原因。常見的有：登入過期（執行 `nlm login`）、用量達上限（稍後再試）、等待逾時（加大 `--timeout`）。
 
 ## 檔案
@@ -115,6 +192,9 @@ static/index.html  網頁介面
 static/app.js      介面操作
 static/core.js     分段、提示套版、合併（純函式，可單獨測試）
 static/style.css   樣式
+Dockerfile         Docker 映像檔
+docker-compose.yml Docker Compose 設定
+.env.example       Docker 設定範例（複製成 .env）
 tests/             測試
 ```
 
@@ -125,4 +205,10 @@ node tests/test_core.js                          # 分段與合併
 python3 -m unittest discover -s tests -v         # 後端與伺服器（用假的 nlm）
 npm install --prefix /tmp/uitest jsdom
 NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js   # 網頁介面端到端（模擬後端）
+```
+
+測已經在跑的伺服器（例如 Docker 模擬模式）：
+
+```bash
+GNQT_E2E_BASE=http://127.0.0.1:8765 GNQT_E2E_PASSWORD=你的密碼 NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
 ```
