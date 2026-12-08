@@ -2,7 +2,7 @@
 // 需要 jsdom：  npm install --prefix /tmp/uitest jsdom
 // 執行：        NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
 // 測已在跑的伺服器（例如 Docker 模擬模式）：
-//   GNQT_E2E_BASE=http://127.0.0.1:8765 GNQT_E2E_PASSWORD=密碼 NODE_PATH=... node tests/ui_e2e.js
+//   GNQT_E2E_BASE=http://127.0.0.1:8590 GNQT_E2E_PASSWORD=密碼 NODE_PATH=... node tests/ui_e2e.js
 const assert = require("assert");
 const path = require("path");
 const { spawn } = require("child_process");

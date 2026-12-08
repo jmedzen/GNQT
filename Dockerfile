@@ -15,7 +15,7 @@ ENV PYTHONUNBUFFERED=1 \
     # 容器裡沒有瀏覽器，關掉需要瀏覽器的自動重新登入
     NOTEBOOKLM_DISABLE_HEADLESS_REFRESH=1 \
     GNQT_HOST=0.0.0.0 \
-    GNQT_PORT=8765 \
+    GNQT_PORT=8590 \
     GNQT_BACKEND=nlm \
     GNQT_LOGIN_HINT="登入失效了：請在伺服器上照 README 的「在伺服器上登入 Google」重新匯入 cookies。"
 
@@ -33,9 +33,9 @@ COPY static ./static
 
 USER gnqt
 VOLUME ["/data"]
-EXPOSE 8765
+EXPOSE 8590
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('GNQT_PORT','8765'), timeout=4)" || exit 1
+    CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('GNQT_PORT','8590'), timeout=4)" || exit 1
 
 CMD ["python3", "server.py"]

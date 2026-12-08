@@ -8,7 +8,7 @@ services:
     container_name: gnqt
     restart: unless-stopped
     ports:
-      - "${GNQT_BIND:-0.0.0.0}:${GNQT_PUBLISH_PORT:-8765}:8765"
+      - "${GNQT_BIND:-0.0.0.0}:${GNQT_PUBLISH_PORT:-8590}:8590"
     environment:
       GNQT_PASSWORD: ${GNQT_PASSWORD:?請在 .env 裡設定 GNQT_PASSWORD}
       GNQT_BACKEND: ${GNQT_BACKEND:-nlm}

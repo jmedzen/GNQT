@@ -31,7 +31,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-用瀏覽器打開 `http://伺服器位址:8765`，帳號隨便填，密碼填 `.env` 裡設定的。看記錄用 `docker compose logs -f`。
+用瀏覽器打開 `http://伺服器位址:8590`，帳號隨便填，密碼填 `.env` 裡設定的。看記錄用 `docker compose logs -f`。
 
 這時還沒登入 Google，介面會顯示讀不到筆記本清單。想先試介面，可以在 `.env` 裡把 `GNQT_BACKEND` 改成 `mock`（模擬回答），再執行一次 `docker compose up -d`。
 
@@ -70,7 +70,7 @@ docker compose up -d --build
 ### 4. 從外面連進來
 
 - 一定要設 `GNQT_PASSWORD`。密碼用 HTTP Basic 方式傳送，沒有 HTTPS 時等於明碼，所以要從外網連，請放在有 HTTPS 的反向代理後面（Caddy、Nginx Proxy Manager、Cloudflare Tunnel 等）。
-- 只透過反向代理連時，把 `.env` 的 `GNQT_BIND` 改成 `127.0.0.1`，就不會直接對外開放 8765 埠。
+- 只透過反向代理連時，把 `.env` 的 `GNQT_BIND` 改成 `127.0.0.1`，就不會直接對外開放 8590 埠。
 - 每段查詢最多可能等到 3 分鐘，反向代理的讀取逾時請設 240 秒以上（Nginx 是 `proxy_read_timeout 240s;`）。
 - notebooklm-mcp-cli 的文件寫明，放在 VPS、容器裡遠端使用不是它正式支援的方式，Google 也可能隨時要求重新登入。
 
@@ -123,7 +123,7 @@ docker compose up -d --build
 python3 server.py --open
 ```
 
-瀏覽器會打開 <http://127.0.0.1:8765>。按 `Ctrl+C` 結束。
+瀏覽器會打開 <http://127.0.0.1:8590>。按 `Ctrl+C` 結束。
 
 如果這台 Mac 沒有 `python3`（第一次執行時系統會要求安裝開發者工具），也可以改用 uv 執行：`uv run server.py --open`。
 
@@ -140,7 +140,7 @@ python3 server.py --backend mock --open
 | 選項 | 說明 |
 |---|---|
 | `--backend nlm` / `--backend mock` | 真正查詢（預設）／模擬回答 |
-| `--port 8765` | 換埠號 |
+| `--port 8590` | 換埠號 |
 | `--timeout 180` | 每段最多等幾秒（資料來源多的筆記本可調大） |
 | `--profile 名稱` | `nlm` 有多個 Google 帳號設定檔時指定用哪一個 |
 | `--nlm-bin 路徑` | 找不到 `nlm` 時指定完整路徑（通常是 `~/.local/bin/nlm`） |
@@ -210,5 +210,5 @@ NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js   # 網頁介面端到�
 測已經在跑的伺服器（例如 Docker 模擬模式）：
 
 ```bash
-GNQT_E2E_BASE=http://127.0.0.1:8765 GNQT_E2E_PASSWORD=你的密碼 NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
+GNQT_E2E_BASE=http://127.0.0.1:8590 GNQT_E2E_PASSWORD=你的密碼 NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
 ```

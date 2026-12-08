@@ -9,7 +9,7 @@
 聽本機以外的位址（例如 Docker 裡的 0.0.0.0）時，沒設密碼會拒絕啟動，
 除非另外設 GNQT_ALLOW_NO_PASSWORD=1（例如前面已有會驗證身分的反向代理）。
 
-然後用瀏覽器開 http://127.0.0.1:8765
+然後用瀏覽器開 http://127.0.0.1:8590
 只用 Python 標準函式庫，相容 Python 3.8+。
 """
 
@@ -164,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(
-    backend: Backend, host: str = "127.0.0.1", port: int = 8765, password: str = ""
+    backend: Backend, host: str = "127.0.0.1", port: int = 8590, password: str = ""
 ) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"backend": backend, "password": password or ""})
     return ThreadingHTTPServer((host, port), handler)
@@ -178,7 +178,7 @@ def main(argv=None) -> int:
                    help="監聽位址（預設只給本機用；Docker 裡用 0.0.0.0）")
     p.add_argument("--password", default=os.environ.get("GNQT_PASSWORD", ""),
                    help="存取密碼（也可用 GNQT_PASSWORD 環境變數）")
-    p.add_argument("--port", type=int, default=int(os.environ.get("GNQT_PORT", "8765")))
+    p.add_argument("--port", type=int, default=int(os.environ.get("GNQT_PORT", "8590")))
     p.add_argument("--profile", default=os.environ.get("NLM_PROFILE"), help="nlm 的帳號設定檔名稱")
     p.add_argument("--nlm-bin", default=None, help="nlm 指令的完整路徑")
     p.add_argument("--timeout", type=float, default=180.0, help="每段查詢最多等幾秒（預設 180）")
