@@ -1,0 +1,93 @@
+# 每次推送到預設分支（或推送 v1.2.3 這類版本標籤）時，
+# 先跑測試，再建好 Docker 映像檔並發布到 ghcr.io/jmedzen/gnqt。
+# 映像檔裡不含任何登入資料：Google 登入要在伺服器上另外匯入（見 README）。
+name: Docker image
+
+on:
+  push:
+    branches: [claude/project-thread-ep1lyd]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/jmedzen/gnqt
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 單元測試
+        env:
+          GNQT_QUIET: "1"
+        run: |
+          node tests/test_core.js
+          python -m unittest discover -s tests -v
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登入 GitHub 映像檔倉庫
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 決定映像檔標籤
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=GNQT
+            org.opencontainers.image.description=經文分段送 Gemini Notebook 並合併成文章
+
+      - name: 建置並發布（amd64 與 arm64）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 檢查映像檔能啟動（模擬模式）
+        run: |
+          docker run -d --name gnqt-smoke -p 127.0.0.1:8590:8590 \
+            -e GNQT_BACKEND=mock -e GNQT_PASSWORD=smoke "${IMAGE}:sha-${GITHUB_SHA::7}"
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8590/healthz && break
+            sleep 1
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8590/)" = "401"
+          curl -fsS -u x:smoke http://127.0.0.1:8590/api/config
+          docker exec gnqt-smoke nlm --help > /dev/null
+          docker rm -f gnqt-smoke

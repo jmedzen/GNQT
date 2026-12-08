@@ -15,25 +15,39 @@
 
 ## 用 Docker 架在伺服器上
 
-### 1. 下載並設定密碼
+每次推送程式到 GitHub，GitHub Actions 會自動跑測試、建好映像檔，發布到 `ghcr.io/jmedzen/gnqt`（同時有 amd64 和 arm64 版）。伺服器上直接下載就好，不用自己建置。映像檔裡沒有任何登入資料。
+
+### 1. 下載設定檔並設定密碼
+
+不用下載整份程式，只要兩個設定檔：
 
 ```bash
-git clone https://github.com/jmedzen/gnqt.git
-cd gnqt
-cp .env.example .env
+mkdir gnqt && cd gnqt
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/jmedzen/gnqt/claude/project-thread-ep1lyd/docker-compose.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/jmedzen/gnqt/claude/project-thread-ep1lyd/.env.example
 ```
 
 編輯 `.env`，把 `GNQT_PASSWORD` 改成你自己的長密碼。沒有設定密碼時容器不會啟動。
 
-### 2. 啟動
+### 2. 下載映像檔並啟動
 
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 用瀏覽器打開 `http://伺服器位址:8590`，帳號隨便填，密碼填 `.env` 裡設定的。看記錄用 `docker compose logs -f`。
 
 這時還沒登入 Google，介面會顯示讀不到筆記本清單。想先試介面，可以在 `.env` 裡把 `GNQT_BACKEND` 改成 `mock`（模擬回答），再執行一次 `docker compose up -d`。
+
+不用 docker compose 也可以直接跑：
+
+```bash
+docker run -d --name gnqt --restart unless-stopped -p 8590:8590 \
+  -e GNQT_PASSWORD='你的長密碼' -v gnqt-data:/data ghcr.io/jmedzen/gnqt:latest
+```
+
+想自己從原始碼建置的話：`git clone https://github.com/jmedzen/gnqt.git`，進資料夾設好 `.env`，執行 `docker compose up -d --build`。
 
 ### 3. 在伺服器上登入 Google（只要做一次）
 
@@ -77,11 +91,13 @@ docker compose up -d --build
 ### 更新
 
 ```bash
-git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-要換 notebooklm-mcp-cli 的版本：`docker compose build --build-arg NLM_VERSION=新版本號`，再 `docker compose up -d`。
+登入資料在 volume 裡，更新不會掉。想固定用某一版，在 `.env` 把 `GNQT_IMAGE` 改成例如 `ghcr.io/jmedzen/gnqt:sha-abc1234`（每次建置的標籤可在 GitHub 倉庫的 Packages 頁面看到）。
+
+自己從原始碼建置時，要換 notebooklm-mcp-cli 的版本：`docker compose build --build-arg NLM_VERSION=新版本號`，再 `docker compose up -d`。
 
 ## 在 Mac 上直接執行
 
@@ -193,6 +209,7 @@ static/app.js      介面操作
 static/core.js     分段、提示套版、合併（純函式，可單獨測試）
 static/style.css   樣式
 Dockerfile         Docker 映像檔
+.github/workflows/docker-image.yml  推送時自動測試、建置並發布映像檔
 docker-compose.yml Docker Compose 設定
 .env.example       Docker 設定範例（複製成 .env）
 tests/             測試

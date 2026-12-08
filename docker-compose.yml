@@ -1,10 +1,12 @@
 # 用法：
 #   cp .env.example .env   # 編輯 .env，至少設定 GNQT_PASSWORD
-#   docker compose up -d --build
+#   docker compose pull    # 下載 GitHub 上自動建好的映像檔
+#   docker compose up -d
+# 想自己從原始碼建置：docker compose up -d --build
 services:
   gnqt:
+    image: ${GNQT_IMAGE:-ghcr.io/jmedzen/gnqt:latest}
     build: .
-    image: gnqt:latest
     container_name: gnqt
     restart: unless-stopped
     ports:
