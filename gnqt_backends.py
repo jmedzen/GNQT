@@ -43,6 +43,10 @@ class Backend:
     def list_notebooks(self) -> List[Dict[str, Any]]:
         raise NotImplementedError
 
+    def check_login(self) -> Dict[str, Any]:
+        """回傳 {"ok": bool, "output": str}，說明 Google 登入是否有效。"""
+        raise NotImplementedError
+
     def query(
         self,
         notebook_id: str,
@@ -82,6 +86,9 @@ class MockBackend(Backend):
 
     def list_notebooks(self) -> List[Dict[str, Any]]:
         return list(self.NOTEBOOKS)
+
+    def check_login(self) -> Dict[str, Any]:
+        return {"ok": True, "output": "（模擬模式）不需要登入 Google。"}
 
     def query(self, notebook_id, prompt, conversation_id=None, new_conversation=True):
         if not notebook_id:
@@ -232,6 +239,23 @@ class NlmBackend(Backend):
                     }
                 )
         return result
+
+    def check_login(self) -> Dict[str, Any]:
+        if not self.nlm_bin:
+            return {"ok": False, "output": "找不到 nlm 指令。"}
+        cmd = [self.nlm_bin, "login", "--check"]
+        if self.profile:
+            cmd += ["--profile", self.profile]
+        env = dict(os.environ)
+        env["NO_COLOR"] = "1"
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        try:
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=90, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "output": "無法執行 nlm login --check：" + str(e)}
+        out = proc.stdout.decode("utf-8", "replace").strip()
+        return {"ok": proc.returncode == 0, "output": out[-2000:]}
 
     def build_query_args(self, notebook_id, prompt, conversation_id=None, new_conversation=True):
         args = ["notebook", "query", notebook_id, prompt, "--json", "--timeout", str(int(self.timeout))]

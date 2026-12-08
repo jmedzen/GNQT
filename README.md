@@ -10,14 +10,14 @@
 
 有兩種用法：
 
-- **用 Docker 放在自己的伺服器上**：任何裝置用瀏覽器打開就能用，有密碼保護。見下面「[用 Docker 架在伺服器上](#用-docker-架在伺服器上)」。
+- **用 Docker 放在自己的伺服器上**：任何裝置用瀏覽器打開就能用，可以透過 Cloudflare Tunnel 從外面連。主頁預設不問密碼，管理頁 `/admin` 要密碼。見下面「[用 Docker 架在伺服器上](#用-docker-架在伺服器上)」。
 - **直接在 Mac 上跑**：只有這台 Mac 能用。見「[在 Mac 上直接執行](#在-mac-上直接執行)」。
 
 ## 用 Docker 架在伺服器上
 
 每次推送程式到 GitHub，GitHub Actions 會自動跑測試、建好映像檔，發布到 `ghcr.io/jmedzen/gnqt`（同時有 amd64 和 arm64 版）。伺服器上直接下載就好，不用自己建置。映像檔裡沒有任何登入資料。
 
-### 1. 下載設定檔並設定密碼
+### 1. 下載設定檔並設定管理密碼
 
 不用下載整份程式，只要兩個設定檔：
 
@@ -27,7 +27,12 @@ curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/jmedzen/gnqt/
 curl -fsSL -o .env https://raw.githubusercontent.com/jmedzen/gnqt/claude/project-thread-ep1lyd/.env.example
 ```
 
-編輯 `.env`，把 `GNQT_PASSWORD` 改成你自己的長密碼。沒有設定密碼時容器不會啟動。
+編輯 `.env`：
+
+- `GNQT_ADMIN_PASSWORD`：管理頁的密碼，改成你自己的長密碼。沒設的話管理頁會關閉，主頁照常能用。
+- `GNQT_PROTECT_QUERIES`：預設 `0`，打開主頁不用密碼。改成 `1` 的話，主頁和查詢也要輸入同一組密碼。
+
+舊的 `.env` 只有 `GNQT_PASSWORD` 也可以，會自動當成管理密碼。
 
 ### 2. 下載映像檔並啟動
 
@@ -36,7 +41,7 @@ docker compose pull
 docker compose up -d
 ```
 
-用瀏覽器打開 `http://伺服器位址:8590`，帳號隨便填，密碼填 `.env` 裡設定的。看記錄用 `docker compose logs -f`。
+用瀏覽器打開 `http://伺服器位址:8590` 就能用。管理頁在 `http://伺服器位址:8590/admin`，帳號隨便填，密碼填 `.env` 裡的 `GNQT_ADMIN_PASSWORD`。管理頁可以檢查 Google 登入是否還有效、看最近的查詢和來源 IP。看記錄用 `docker compose logs -f`。
 
 這時還沒登入 Google，介面會顯示讀不到筆記本清單。想先試介面，可以在 `.env` 裡把 `GNQT_BACKEND` 改成 `mock`（模擬回答），再執行一次 `docker compose up -d`。
 
@@ -44,7 +49,7 @@ docker compose up -d
 
 ```bash
 docker run -d --name gnqt --restart unless-stopped -p 8590:8590 \
-  -e GNQT_PASSWORD='你的長密碼' -v gnqt-data:/data ghcr.io/jmedzen/gnqt:latest
+  -e GNQT_ADMIN_PASSWORD='你的長密碼' -v gnqt-data:/data ghcr.io/jmedzen/gnqt:latest
 ```
 
 想自己從原始碼建置的話：`git clone https://github.com/jmedzen/gnqt.git`，進資料夾設好 `.env`，執行 `docker compose up -d --build`。
@@ -81,11 +86,36 @@ docker run -d --name gnqt --restart unless-stopped -p 8590:8590 \
 
 登入通常可以用好幾個星期。哪天查詢出現「登入失效」，再做一次第 3 步就好。
 
-### 4. 從外面連進來
+### 4. 從外面連進來（Cloudflare Tunnel）
 
-- 一定要設 `GNQT_PASSWORD`。密碼用 HTTP Basic 方式傳送，沒有 HTTPS 時等於明碼，所以要從外網連，請放在有 HTTPS 的反向代理後面（Caddy、Nginx Proxy Manager、Cloudflare Tunnel 等）。
-- 只透過反向代理連時，把 `.env` 的 `GNQT_BIND` 改成 `127.0.0.1`，就不會直接對外開放 8590 埠。
-- 每段查詢最多可能等到 3 分鐘，反向代理的讀取逾時請設 240 秒以上（Nginx 是 `proxy_read_timeout 240s;`）。
+**先想清楚誰能用：** 主頁預設不問密碼，所以任何知道網址的人都能打開，並且用你登入的 Google 帳號查詢 Gemini Notebook：會用掉你的用量、看得到你的筆記本清單和回答內容。只想自己用的話，把 `.env` 的 `GNQT_PROTECT_QUERIES` 改成 `1`，或在 Cloudflare Zero Trust 裡替這個網址加上 Access 登入保護。
+
+**設定 Cloudflare Tunnel：** 到 Cloudflare Zero Trust →「Networks → Tunnels」，在你的 Tunnel 新增一個 Public Hostname，Service 類型選 `HTTP`，網址填：
+
+| cloudflared 跑在哪裡 | Service 網址 |
+|---|---|
+| 用本專案的 compose 一起跑（見下面） | `http://gnqt:8590` |
+| NAS 上另一個容器或 NAS 套件 | `http://NAS的區網IP:8590`（不要填 `localhost`，那是 cloudflared 自己） |
+| 同一台機器、直接裝在系統上 | `http://127.0.0.1:8590` |
+
+想讓 cloudflared 跟 GNQT 一起用 compose 管理：在 `.env` 填 `CLOUDFLARE_TUNNEL_TOKEN`（建立 Tunnel 時 Cloudflare 給的 token），然後：
+
+```bash
+docker compose --profile tunnel up -d
+```
+
+這樣 cloudflared 和 gnqt 在同一個 Docker 網路裡，Service 填 `http://gnqt:8590`。只透過 Tunnel 連時，可以把 `.env` 的 `GNQT_BIND` 改成 `127.0.0.1`，不直接對外開放 8590 埠（cloudflared 用其他方式連進來時要保持 `0.0.0.0`）。
+
+**已經處理好的 Cloudflare 相關問題：**
+
+- Cloudflare 對單一請求有 100 秒的等待上限，超過會出現 524 錯誤。查詢現在改成「送出後由網頁定時詢問結果」，每個請求都很短，查多久都不會被切斷。
+- 經過 Tunnel 時，網址可能被改寫，舊版會把按「送出」當成別的網站送來的請求而擋下（403）。現在改看瀏覽器自己標記的來源。萬一還是出現「來源網址不符」，把你的網址填進 `.env` 的 `GNQT_ALLOWED_ORIGINS`，例如 `https://gnqt.example.com`。
+- 管理頁顯示的來源 IP 是訪客真正的 IP（Cloudflare 的 `CF-Connecting-IP`）。
+
+**其他注意事項：**
+
+- 管理密碼用 HTTP Basic 方式傳送，一定要經過 HTTPS（Cloudflare Tunnel 本身就是 HTTPS）。
+- 用其他反向代理（Nginx、Caddy）也可以，現在不需要再調長逾時。
 - notebooklm-mcp-cli 的文件寫明，放在 VPS、容器裡遠端使用不是它正式支援的方式，Google 也可能隨時要求重新登入。
 
 ### 更新
@@ -208,6 +238,8 @@ static/index.html  網頁介面
 static/app.js      介面操作
 static/core.js     分段、提示套版、合併（純函式，可單獨測試）
 static/style.css   樣式
+static/admin.html  管理頁（/admin，要密碼）
+static/admin.js    管理頁操作
 Dockerfile         Docker 映像檔
 .github/workflows/docker-image.yml  推送時自動測試、建置並發布映像檔
 docker-compose.yml Docker Compose 設定
@@ -227,5 +259,5 @@ NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js   # 網頁介面端到�
 測已經在跑的伺服器（例如 Docker 模擬模式）：
 
 ```bash
-GNQT_E2E_BASE=http://127.0.0.1:8590 GNQT_E2E_PASSWORD=你的密碼 NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
+GNQT_E2E_BASE=http://127.0.0.1:8590 NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js
 ```

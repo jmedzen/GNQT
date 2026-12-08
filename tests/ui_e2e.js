@@ -60,6 +60,7 @@ async function main() {
           return authFetch(new URL(u, BASE), o);
         };
         win.AbortController = AbortController;
+        win.GNQT_POLL_MS = 40;
         win.alert = (m) => dialogs.push(m);
         win.confirm = () => true;
         win.URL.createObjectURL = () => "blob:test";

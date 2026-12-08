@@ -82,12 +82,14 @@ jobs:
       - name: 檢查映像檔能啟動（模擬模式）
         run: |
           docker run -d --name gnqt-smoke -p 127.0.0.1:8590:8590 \
-            -e GNQT_BACKEND=mock -e GNQT_PASSWORD=smoke "${IMAGE}:sha-${GITHUB_SHA::7}"
+            -e GNQT_BACKEND=mock -e GNQT_ADMIN_PASSWORD=smoke "${IMAGE}:sha-${GITHUB_SHA::7}"
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8590/healthz && break
             sleep 1
           done
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8590/)" = "401"
-          curl -fsS -u x:smoke http://127.0.0.1:8590/api/config
+          curl -fsS http://127.0.0.1:8590/ > /dev/null
+          curl -fsS http://127.0.0.1:8590/api/config
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8590/admin)" = "401"
+          curl -fsS -u x:smoke http://127.0.0.1:8590/admin > /dev/null
           docker exec gnqt-smoke nlm --help > /dev/null
           docker rm -f gnqt-smoke

@@ -111,11 +111,38 @@
     });
   }
 
+  // 送出查詢後輪詢結果。每個請求都很短，經過 Cloudflare 等代理也不會逾時。
+  function sleep(ms, signal) {
+    return new Promise(function (resolve, reject) {
+      var t = setTimeout(resolve, ms);
+      if (signal) signal.addEventListener("abort", function () {
+        clearTimeout(t);
+        var e = new Error("aborted"); e.name = "AbortError"; reject(e);
+      });
+    });
+  }
+
+  function queryJob(body, signal) {
+    var pollMs = window.GNQT_POLL_MS || 1500;
+    return api("/api/query", body, signal).then(function poll(job) {
+      if (job.status === "done") return job;
+      if (job.status === "error") {
+        var err = new Error(job.error || "查詢失敗");
+        err.hint = job.hint;
+        throw err;
+      }
+      return sleep(pollMs, signal).then(function () {
+        return api("/api/jobs/" + encodeURIComponent(job.id), undefined, signal);
+      }).then(poll);
+    });
+  }
+
   function loadConfig() {
     api("/api/config").then(function (cfg) {
       var b = $("backendBadge");
       if (cfg.backend === "mock") { b.textContent = "模擬模式（不會真的查詢）"; b.className = "badge warn"; }
       else { b.textContent = "Gemini Notebook（nlm）"; b.className = "badge ok"; }
+      if (cfg.admin_enabled) $("adminLink").hidden = false;
     }).catch(function () {
       $("backendBadge").textContent = "連不到本機伺服器";
       $("backendBadge").className = "badge bad";
@@ -342,7 +369,7 @@
       updateCard(seg); updateCounts();
       var ctrl = new AbortController();
       controllers.push(ctrl);
-      return api("/api/query", {
+      return queryJob({
         notebook_id: nb,
         prompt: promptFor(i),
         conversation_id: continueConv ? conversationId || null : null,

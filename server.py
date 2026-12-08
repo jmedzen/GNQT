@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""GNQT 經文分段查詢工具的本機網頁伺服器。
+"""GNQT 經文分段查詢工具的網頁伺服器。
 
 用法：
   python3 server.py                 # 真正查詢 Gemini Notebook（需先 nlm login）
   python3 server.py --backend mock  # 模擬回答，不連網，測試用
 
-設定 GNQT_PASSWORD 環境變數（或 --password）就會要求輸入密碼（HTTP Basic，帳號隨意）。
-聽本機以外的位址（例如 Docker 裡的 0.0.0.0）時，沒設密碼會拒絕啟動，
-除非另外設 GNQT_ALLOW_NO_PASSWORD=1（例如前面已有會驗證身分的反向代理）。
+存取控制（環境變數）：
+  GNQT_ADMIN_PASSWORD   管理頁 /admin 的密碼（HTTP Basic，帳號隨意）。
+                        沒設時管理頁停用。舊的 GNQT_PASSWORD 也算。
+  GNQT_PROTECT_QUERIES  設 1 時，主頁和查詢也要密碼（預設 0：主頁不問密碼）。
+  GNQT_ALLOWED_ORIGINS  額外允許的網址來源，逗號分隔，例如 https://gnqt.example.com
+  GNQT_MAX_JOBS         同時查詢 Gemini Notebook 的上限（預設 2），其餘排隊。
 
-然後用瀏覽器開 http://127.0.0.1:8590
+查詢採「送出工作、再輪詢結果」的方式，單一請求不會超過幾秒，
+所以放在 Cloudflare Tunnel 等有 100 秒逾時的代理後面也不會斷。
+
 只用 Python 標準函式庫，相容 Python 3.8+。
 """
 
@@ -17,133 +22,237 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import hmac
 import json
 import mimetypes
 import os
+import secrets
 import sys
+import threading
 import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from gnqt_backends import Backend, BackendError, make_backend
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-STATIC_FILES = {
+PUBLIC_FILES = {
     "/": "index.html",
     "/index.html": "index.html",
     "/app.js": "app.js",
     "/core.js": "core.js",
     "/style.css": "style.css",
 }
+ADMIN_FILES = {
+    "/admin": "admin.html",
+    "/admin/": "admin.html",
+    "/admin.js": "admin.js",
+}
 MAX_BODY = 2 * 1024 * 1024
-
-
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# ---------------------------------------------------------------- 查詢工作
+
+
+class JobManager:
+    """背景執行查詢。每個工作有 id，前端輪詢 /api/jobs/<id> 取結果。"""
+
+    def __init__(self, backend: Backend, max_concurrent: int = 2, keep: int = 300, ttl: float = 3600):
+        self.backend = backend
+        self.sem = threading.BoundedSemaphore(max(1, max_concurrent))
+        self.max_concurrent = max(1, max_concurrent)
+        self.lock = threading.Lock()
+        self.jobs: "collections.OrderedDict[str, Dict[str, Any]]" = collections.OrderedDict()
+        self.keep = keep
+        self.ttl = ttl
+
+    def submit(self, notebook_id: str, prompt: str, conversation_id: Optional[str],
+               new_conversation: bool, client: str) -> Dict[str, Any]:
+        job_id = secrets.token_urlsafe(12)
+        job = {
+            "id": job_id,
+            "status": "queued",
+            "created_at": time.time(),
+            "finished_at": None,
+            "client": client,
+            "notebook_id": notebook_id,
+            "prompt_chars": len(prompt),
+            "answer": None,
+            "conversation_id": None,
+            "error": None,
+            "hint": None,
+        }
+        with self.lock:
+            self.jobs[job_id] = job
+            self._prune()
+        t = threading.Thread(target=self._run, args=(job, prompt, conversation_id, new_conversation), daemon=True)
+        t.start()
+        return job
+
+    def _run(self, job, prompt, conversation_id, new_conversation):
+        with self.sem:
+            job["status"] = "running"
+            try:
+                res = self.backend.query(job["notebook_id"], prompt, conversation_id, new_conversation)
+                job["answer"] = res.get("answer")
+                job["conversation_id"] = res.get("conversation_id")
+                job["status"] = "done"
+            except BackendError as e:
+                job["error"], job["hint"], job["status"] = e.message, e.hint, "error"
+            except Exception as e:  # pragma: no cover - 意外錯誤
+                job["error"], job["status"] = "伺服器內部錯誤：" + str(e), "error"
+            finally:
+                job["finished_at"] = time.time()
+
+    def get(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self.lock:
+            return self.jobs.get(job_id)
+
+    def _prune(self) -> None:
+        now = time.time()
+        for jid in list(self.jobs):
+            j = self.jobs[jid]
+            old = j["finished_at"] and now - j["finished_at"] > self.ttl
+            if old or len(self.jobs) > self.keep:
+                if j["status"] in ("done", "error"):
+                    del self.jobs[jid]
+            else:
+                break
+
+    def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self.lock:
+            items = list(self.jobs.values())[-limit:]
+        out = []
+        for j in reversed(items):
+            out.append({k: j[k] for k in ("id", "status", "created_at", "finished_at", "client",
+                                          "notebook_id", "prompt_chars", "error")})
+        return out
+
+    def counts(self) -> Dict[str, int]:
+        with self.lock:
+            c = collections.Counter(j["status"] for j in self.jobs.values())
+        return {k: c.get(k, 0) for k in ("queued", "running", "done", "error")}
+
+
+def public_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: job[k] for k in ("id", "status", "answer", "conversation_id", "error", "hint")}
+
+
+# ---------------------------------------------------------------- HTTP
 
 
 class Handler(BaseHTTPRequestHandler):
     backend: Backend = None  # type: ignore[assignment]
+    jobs: JobManager = None  # type: ignore[assignment]
     password: str = ""
-    server_version = "GNQT/1.0"
+    protect_queries: bool = False
+    allowed_origins: tuple = ()
+    server_version = "GNQT/1.1"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         if os.environ.get("GNQT_QUIET"):
             return
-        sys.stderr.write("[gnqt] " + (fmt % args) + "\n")
+        sys.stderr.write("[gnqt] {} {}\n".format(self.client_label(), fmt % args))
+
+    def client_label(self) -> str:
+        """真正的訪客位址：經過 Cloudflare 時取 CF-Connecting-IP。"""
+        for h in ("CF-Connecting-IP", "X-Real-IP"):
+            v = self.headers.get(h) if self.headers else None
+            if v:
+                return v.strip()
+        fwd = self.headers.get("X-Forwarded-For") if self.headers else None
+        if fwd:
+            return fwd.split(",")[0].strip()
+        return self.client_address[0] if self.client_address else "?"
 
     # -------------------------------------------------- helpers
+    def _send_bytes(self, body: bytes, ctype: str, status: int = 200, extra=None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     def _send_json(self, data: Any, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(body, "application/json; charset=utf-8", status, {"Cache-Control": "no-store"})
 
     def _read_json(self) -> Any:
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_BODY:
+        if length < 0 or length > MAX_BODY:
             raise ValueError("bad body length")
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        raw = self.rfile.read(length) if length else b"{}"
+        return json.loads(raw.decode("utf-8") or "{}")
 
     def _same_origin(self) -> bool:
-        """擋掉其他網站從瀏覽器對本機 API 發出的請求。"""
+        """擋掉別的網站透過訪客瀏覽器對這裡發出的請求（CSRF）。
+
+        經過 Cloudflare Tunnel 等反向代理時，Host 標頭可能被改成內部位址，
+        所以優先看瀏覽器自己標的 Sec-Fetch-Site，再比對 Origin。
+        """
+        site = self.headers.get("Sec-Fetch-Site")
+        if site:
+            return site in ("same-origin", "none")
         origin = self.headers.get("Origin")
         if not origin:
+            return True  # 不是瀏覽器跨站請求（例如 curl）
+        origin = origin.rstrip("/")
+        if origin in self.allowed_origins:
             return True
+        o_host = urlsplit(origin).netloc
         hosts = [self.headers.get("Host", "")]
-        fwd = self.headers.get("X-Forwarded-Host")
-        if fwd:
-            hosts.append(fwd.split(",")[0].strip())
-        return any(origin in ("http://" + h, "https://" + h) for h in hosts if h)
+        for h in ("X-Forwarded-Host", "X-Original-Host"):
+            v = self.headers.get(h)
+            if v:
+                hosts.append(v.split(",")[0].strip())
+        return bool(o_host) and o_host in hosts
 
-    def _authorized(self) -> bool:
-        if not self.password:
-            return True
+    def _check_password(self) -> bool:
         header = self.headers.get("Authorization", "")
-        if header.startswith("Basic "):
-            try:
-                decoded = base64.b64decode(header[6:].strip()).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                decoded = ""
-            supplied = decoded.split(":", 1)[1] if ":" in decoded else ""
-            if hmac.compare_digest(supplied.encode("utf-8"), self.password.encode("utf-8")):
-                return True
-            time.sleep(1)  # 放慢猜密碼
-        body = "需要密碼。".encode("utf-8")
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="GNQT", charset="UTF-8"')
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        if not header.startswith("Basic "):
+            return False
+        try:
+            decoded = base64.b64decode(header[6:].strip()).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return False
+        supplied = decoded.split(":", 1)[1] if ":" in decoded else ""
+        if hmac.compare_digest(supplied.encode("utf-8"), self.password.encode("utf-8")):
+            return True
+        time.sleep(1)  # 放慢猜密碼
         return False
 
-    # -------------------------------------------------- routes
-    def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        if path == "/healthz":
-            return self._send_json({"ok": True})
-        if not self._authorized():
-            return
-        if path in STATIC_FILES:
-            return self._send_static(STATIC_FILES[path])
-        if path == "/api/config":
-            return self._send_json(self.backend.info())
-        if path == "/api/notebooks":
-            try:
-                return self._send_json({"notebooks": self.backend.list_notebooks()})
-            except BackendError as e:
-                return self._send_json(e.to_dict(), 502)
-        self._send_json({"error": "not found"}, 404)
+    def _require_password(self) -> bool:
+        """需要密碼的頁面呼叫這個；沒過就回 401 並回傳 False。"""
+        if not self.password:
+            self._send_bytes(
+                "管理頁沒有啟用：請在 .env 設定 GNQT_ADMIN_PASSWORD 後重新啟動。".encode("utf-8"),
+                "text/plain; charset=utf-8", 403)
+            return False
+        if self._check_password():
+            return True
+        self._send_bytes("需要密碼。".encode("utf-8"), "text/plain; charset=utf-8", 401,
+                         {"WWW-Authenticate": 'Basic realm="GNQT admin", charset="UTF-8"'})
+        return False
 
-    def do_POST(self):
-        path = self.path.split("?", 1)[0]
-        if not self._authorized():
-            return
-        if not self._same_origin():
-            return self._send_json({"error": "forbidden"}, 403)
-        if path != "/api/query":
-            return self._send_json({"error": "not found"}, 404)
-        try:
-            body = self._read_json()
-            notebook_id = str(body.get("notebook_id") or "").strip()
-            prompt = str(body.get("prompt") or "")
-            conversation_id = body.get("conversation_id") or None
-            new_conversation = bool(body.get("new_conversation", True))
-        except (ValueError, AttributeError):
-            return self._send_json({"error": "請求格式錯誤"}, 400)
-        try:
-            result = self.backend.query(notebook_id, prompt, conversation_id, new_conversation)
-        except BackendError as e:
-            return self._send_json(e.to_dict(), 502)
-        except Exception as e:  # pragma: no cover - 意外錯誤
-            return self._send_json({"error": "伺服器內部錯誤：" + str(e)}, 500)
-        self._send_json(result)
+    def _require_query_access(self) -> bool:
+        if not self.protect_queries:
+            return True
+        return self._require_password()
 
     def _send_static(self, name: str) -> None:
         full = os.path.join(STATIC_DIR, name)
@@ -155,19 +264,120 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(body, ctype, 200, {"Cache-Control": "no-cache"})
+
+    # -------------------------------------------------- routes
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/healthz":
+            return self._send_json({"ok": True})
+
+        if path in ADMIN_FILES or path.startswith("/api/admin/"):
+            if not self._require_password():
+                return
+            if path in ADMIN_FILES:
+                return self._send_static(ADMIN_FILES[path])
+            if path == "/api/admin/status":
+                return self._send_json(self._admin_status())
+            if path == "/api/admin/jobs":
+                return self._send_json({"jobs": self.jobs.recent()})
+            return self._send_json({"error": "not found"}, 404)
+
+        if not self._require_query_access():
+            return
+        if path in PUBLIC_FILES:
+            return self._send_static(PUBLIC_FILES[path])
+        if path == "/api/config":
+            info = dict(self.backend.info())
+            info.pop("nlm_bin", None)
+            info.pop("profile", None)
+            info["admin_enabled"] = bool(self.password)
+            return self._send_json(info)
+        if path == "/api/notebooks":
+            try:
+                return self._send_json({"notebooks": self.backend.list_notebooks()})
+            except BackendError as e:
+                return self._send_json(e.to_dict(), 502)
+        if path.startswith("/api/jobs/"):
+            job = self.jobs.get(path[len("/api/jobs/"):])
+            if not job:
+                return self._send_json({"error": "找不到這個查詢（可能伺服器重新啟動過），請重送。"}, 404)
+            return self._send_json(public_job(job))
+        self._send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/api/admin/"):
+            if not self._require_password():
+                return
+            if not self._same_origin():
+                return self._send_json({"error": "forbidden（來源網址不符）"}, 403)
+            if path == "/api/admin/check-login":
+                return self._send_json(self.backend.check_login())
+            return self._send_json({"error": "not found"}, 404)
+
+        if not self._require_query_access():
+            return
+        if not self._same_origin():
+            return self._send_json({
+                "error": "forbidden（來源網址不符）",
+                "hint": "如果你是透過自己的網址連進來，請把它加進 GNQT_ALLOWED_ORIGINS。",
+            }, 403)
+        if path != "/api/query":
+            return self._send_json({"error": "not found"}, 404)
+        try:
+            body = self._read_json()
+            notebook_id = str(body.get("notebook_id") or "").strip()
+            prompt = str(body.get("prompt") or "")
+            conversation_id = body.get("conversation_id") or None
+            new_conversation = bool(body.get("new_conversation", True))
+        except (ValueError, AttributeError):
+            return self._send_json({"error": "請求格式錯誤"}, 400)
+        if not notebook_id:
+            return self._send_json({"error": "沒有指定筆記本。", "hint": "請先選擇或輸入筆記本 ID。"}, 400)
+        if not prompt.strip():
+            return self._send_json({"error": "提示是空的。"}, 400)
+        job = self.jobs.submit(notebook_id, prompt, conversation_id, new_conversation, self.client_label())
+        self._send_json(public_job(job), 202)
+
+    def _admin_status(self) -> Dict[str, Any]:
+        return {
+            "backend": self.backend.info(),
+            "protect_queries": self.protect_queries,
+            "allowed_origins": list(self.allowed_origins),
+            "max_concurrent_jobs": self.jobs.max_concurrent,
+            "jobs": self.jobs.counts(),
+            "request_headers": {
+                "host": self.headers.get("Host"),
+                "cf_connecting_ip": self.headers.get("CF-Connecting-IP"),
+                "x_forwarded_proto": self.headers.get("X-Forwarded-Proto"),
+            },
+        }
 
 
 def make_server(
-    backend: Backend, host: str = "127.0.0.1", port: int = 8590, password: str = ""
+    backend: Backend,
+    host: str = "127.0.0.1",
+    port: int = 8590,
+    password: str = "",
+    protect_queries: bool = False,
+    allowed_origins=(),
+    max_jobs: int = 2,
 ) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"backend": backend, "password": password or ""})
-    return ThreadingHTTPServer((host, port), handler)
+    attrs = {
+        "backend": backend,
+        "jobs": JobManager(backend, max_jobs),
+        "password": password or "",
+        "protect_queries": bool(protect_queries),
+        "allowed_origins": tuple(o.strip().rstrip("/") for o in allowed_origins if o and o.strip()),
+    }
+    handler = type("BoundHandler", (Handler,), attrs)
+    srv = ThreadingHTTPServer((host, port), handler)
+    srv.daemon_threads = True
+    return srv
 
 
 def main(argv=None) -> int:
@@ -176,9 +386,15 @@ def main(argv=None) -> int:
                    help="nlm＝真正查詢（預設）；mock＝模擬回答")
     p.add_argument("--host", default=os.environ.get("GNQT_HOST", "127.0.0.1"),
                    help="監聽位址（預設只給本機用；Docker 裡用 0.0.0.0）")
-    p.add_argument("--password", default=os.environ.get("GNQT_PASSWORD", ""),
-                   help="存取密碼（也可用 GNQT_PASSWORD 環境變數）")
     p.add_argument("--port", type=int, default=int(os.environ.get("GNQT_PORT", "8590")))
+    p.add_argument("--password", default=os.environ.get("GNQT_ADMIN_PASSWORD") or os.environ.get("GNQT_PASSWORD", ""),
+                   help="管理頁密碼（也可用 GNQT_ADMIN_PASSWORD）")
+    p.add_argument("--protect-queries", action="store_true", default=_env_flag("GNQT_PROTECT_QUERIES"),
+                   help="主頁和查詢也要密碼")
+    p.add_argument("--allowed-origins", default=os.environ.get("GNQT_ALLOWED_ORIGINS", ""),
+                   help="額外允許的來源網址，逗號分隔")
+    p.add_argument("--max-jobs", type=int, default=int(os.environ.get("GNQT_MAX_JOBS", "2")),
+                   help="同時查詢的上限（預設 2）")
     p.add_argument("--profile", default=os.environ.get("NLM_PROFILE"), help="nlm 的帳號設定檔名稱")
     p.add_argument("--nlm-bin", default=None, help="nlm 指令的完整路徑")
     p.add_argument("--timeout", type=float, default=180.0, help="每段查詢最多等幾秒（預設 180）")
@@ -186,24 +402,30 @@ def main(argv=None) -> int:
     p.add_argument("--open", action="store_true", help="啟動後自動開瀏覽器")
     args = p.parse_args(argv)
 
-    if args.host not in LOOPBACK_HOSTS and not args.password and os.environ.get("GNQT_ALLOW_NO_PASSWORD") != "1":
-        print("錯誤：監聽 {} 時必須設定密碼（GNQT_PASSWORD）。".format(args.host), file=sys.stderr)
-        print("如果前面已有會驗證身分的反向代理，可設 GNQT_ALLOW_NO_PASSWORD=1 略過。", file=sys.stderr)
+    public_bind = args.host not in LOOPBACK_HOSTS
+    if public_bind and args.protect_queries and not args.password:
+        print("錯誤：GNQT_PROTECT_QUERIES=1 時必須設定 GNQT_ADMIN_PASSWORD。", file=sys.stderr)
         return 2
 
     backend = make_backend(
         args.backend,
-        profile=args.profile,
+        profile=args.profile or None,
         nlm_bin=args.nlm_bin,
         timeout=args.timeout,
         mock_delay=args.mock_delay,
     )
-    srv = make_server(backend, args.host, args.port, args.password)
+    origins = [o for o in args.allowed_origins.split(",") if o.strip()]
+    srv = make_server(backend, args.host, args.port, args.password, args.protect_queries, origins, args.max_jobs)
     url = "http://{}:{}".format("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host, args.port)
-    print("GNQT 已啟動：{}（後端：{}{}）".format(url, backend.name, "，需要密碼" if args.password else ""), flush=True)
+    print("GNQT 已啟動：{}（後端：{}）".format(url, backend.name), flush=True)
+    if args.protect_queries:
+        print("主頁和查詢都需要密碼。", flush=True)
+    elif public_bind:
+        print("注意：主頁和查詢不需要密碼，任何連得到這裡的人都能用你的 Google 登入查詢 Gemini Notebook。", flush=True)
+    print("管理頁：{}/admin{}".format(url, "" if args.password else "（未啟用：沒有設定 GNQT_ADMIN_PASSWORD）"), flush=True)
     if backend.name == "nlm" and not getattr(backend, "nlm_bin", None):
-        print("警告：找不到 nlm 指令，請先安裝 notebooklm-mcp-cli 並執行 nlm login。")
-    print("按 Ctrl+C 結束。")
+        print("警告：找不到 nlm 指令，請先安裝 notebooklm-mcp-cli 並執行 nlm login。", flush=True)
+    print("按 Ctrl+C 結束。", flush=True)
     if args.open:
         webbrowser.open(url)
     try:

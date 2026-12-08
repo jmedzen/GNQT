@@ -1,8 +1,10 @@
 # 用法：
-#   cp .env.example .env   # 編輯 .env，至少設定 GNQT_PASSWORD
+#   cp .env.example .env   # 編輯 .env，建議設定 GNQT_ADMIN_PASSWORD
 #   docker compose pull    # 下載 GitHub 上自動建好的映像檔
 #   docker compose up -d
 # 想自己從原始碼建置：docker compose up -d --build
+# 想讓 Cloudflare Tunnel 也一起跑：在 .env 填 CLOUDFLARE_TUNNEL_TOKEN，
+#   然後 docker compose --profile tunnel up -d
 services:
   gnqt:
     image: ${GNQT_IMAGE:-ghcr.io/jmedzen/gnqt:latest}
@@ -12,12 +14,33 @@ services:
     ports:
       - "${GNQT_BIND:-0.0.0.0}:${GNQT_PUBLISH_PORT:-8590}:8590"
     environment:
-      GNQT_PASSWORD: ${GNQT_PASSWORD:?請在 .env 裡設定 GNQT_PASSWORD}
+      # 管理頁 /admin 的密碼。主頁預設不需要密碼。
+      GNQT_ADMIN_PASSWORD: ${GNQT_ADMIN_PASSWORD:-}
+      # 舊設定相容：只設了 GNQT_PASSWORD 也會當成管理密碼
+      GNQT_PASSWORD: ${GNQT_PASSWORD:-}
+      # 設 1 時主頁和查詢也要密碼
+      GNQT_PROTECT_QUERIES: ${GNQT_PROTECT_QUERIES:-0}
+      GNQT_ALLOWED_ORIGINS: ${GNQT_ALLOWED_ORIGINS:-}
+      GNQT_MAX_JOBS: ${GNQT_MAX_JOBS:-2}
       GNQT_BACKEND: ${GNQT_BACKEND:-nlm}
       NLM_PROFILE: ${NLM_PROFILE:-}
       TZ: ${TZ:-Asia/Taipei}
     volumes:
+      # 想直接用資料夾：改成 ./data:/data（資料夾要給 UID 1000 寫入）
       - gnqt-data:/data
+
+  # 選用：Cloudflare Tunnel。只有加上 --profile tunnel 時才會啟動。
+  # 在 Cloudflare 的 Public Hostname 設定裡，Service 填 http://gnqt:8590
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    container_name: gnqt-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - gnqt
 
 volumes:
   gnqt-data:

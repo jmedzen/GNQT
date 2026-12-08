@@ -23,6 +23,13 @@ if args[:2] == ["notebook", "list"]:
                      ensure_ascii=False, indent=2))
     sys.exit(0)
 
+if args[:2] == ["login", "--check"]:
+    if mode == "auth":
+        print("Authentication expired")
+        sys.exit(2)
+    print("Authenticated as test account")
+    sys.exit(0)
+
 if args[:2] == ["notebook", "query"]:
     nb, question = args[2], args[3]
     if mode == "auth":

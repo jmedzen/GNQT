@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -76,15 +77,29 @@ class NlmBackendTest(unittest.TestCase):
         with self.assertRaises(BackendError):
             self.b.query("nb", "  ")
 
+    def test_check_login(self):
+        self.assertTrue(self.b.check_login()["ok"])
+        os.environ["FAKE_NLM_MODE"] = "auth"
+        r = self.b.check_login()
+        self.assertFalse(r["ok"])
+        self.assertIn("expired", r["output"])
+        self.assertFalse(NlmBackend(nlm_bin="/nonexistent/nlm").check_login()["ok"])
+
     def test_extract_json(self):
         self.assertEqual(_extract_json('note\n{"a": 1}\n'), {"a": 1})
         self.assertEqual(_extract_json('[1, 2]'), [1, 2])
 
 
-class ServerTest(unittest.TestCase):
+def _basic(pw):
+    return "Basic " + base64.b64encode(("any:" + pw).encode("utf-8")).decode()
+
+
+class _ServerBase(unittest.TestCase):
+    server_kwargs = {}
+
     @classmethod
     def setUpClass(cls):
-        cls.srv = make_server(MockBackend(delay=0), "127.0.0.1", 0)
+        cls.srv = make_server(MockBackend(delay=0), "127.0.0.1", 0, **cls.server_kwargs)
         cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -93,9 +108,11 @@ class ServerTest(unittest.TestCase):
         cls.srv.shutdown()
         cls.srv.server_close()
 
-    def req(self, path, body=None, headers=None):
+    def req(self, path, body=None, headers=None, pw=None):
         data = None if body is None else json.dumps(body).encode("utf-8")
         h = {"Content-Type": "application/json"}
+        if pw is not None:
+            h["Authorization"] = _basic(pw)
         h.update(headers or {})
         r = urllib.request.Request(self.base + path, data=data, headers=h)
         try:
@@ -104,7 +121,25 @@ class ServerTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read(), e.headers
 
-    def test_static(self):
+    def query(self, body, headers=None, pw=None):
+        """送出查詢並輪詢到結束，回傳最後的工作內容。"""
+        status, raw, _ = self.req("/api/query", body, headers, pw)
+        self.assertEqual(status, 202, raw)
+        job = json.loads(raw)
+        for _ in range(200):
+            if job["status"] in ("done", "error"):
+                return job
+            time.sleep(0.02)
+            status, raw, _ = self.req("/api/jobs/" + job["id"], pw=pw)
+            self.assertEqual(status, 200)
+            job = json.loads(raw)
+        self.fail("job did not finish")
+
+
+class ServerTest(_ServerBase):
+    server_kwargs = {"password": "蓮花-secret"}
+
+    def test_static_open_without_password(self):
         for path in ("/", "/app.js", "/core.js", "/style.css"):
             status, body, _ = self.req(path)
             self.assertEqual(status, 200, path)
@@ -114,80 +149,114 @@ class ServerTest(unittest.TestCase):
 
     def test_config_and_notebooks(self):
         status, body, _ = self.req("/api/config")
-        self.assertEqual(json.loads(body)["backend"], "mock")
+        cfg = json.loads(body)
+        self.assertEqual(cfg["backend"], "mock")
+        self.assertTrue(cfg["admin_enabled"])
         status, body, _ = self.req("/api/notebooks")
         self.assertEqual(len(json.loads(body)["notebooks"]), 2)
 
-    def test_query(self):
-        status, body, _ = self.req("/api/query", {"notebook_id": "nb", "prompt": "色即是空"})
-        self.assertEqual(status, 200)
-        d = json.loads(body)
+    def test_query_jobs(self):
+        d = self.query({"notebook_id": "nb", "prompt": "色即是空"})
+        self.assertEqual(d["status"], "done")
         self.assertIn("色即是空", d["answer"])
         cid = d["conversation_id"]
-        status, body, _ = self.req("/api/query", {"notebook_id": "nb", "prompt": "第二問",
-                                                  "conversation_id": cid, "new_conversation": False})
-        d2 = json.loads(body)
+        d2 = self.query({"notebook_id": "nb", "prompt": "第二問", "conversation_id": cid, "new_conversation": False})
         self.assertEqual(d2["conversation_id"], cid)
         self.assertIn("第 2 輪", d2["answer"])
 
     def test_query_errors(self):
-        status, body, _ = self.req("/api/query", {"notebook_id": "nb", "prompt": "x #FAIL"})
-        self.assertEqual(status, 502)
-        self.assertIn("hint", json.loads(body))
-        self.assertEqual(self.req("/api/query", {"notebook_id": "", "prompt": "x"})[0], 502)
-        self.assertEqual(self.req("/api/query", {"prompt": "x"}, {"Origin": "https://evil.example"})[0], 403)
+        d = self.query({"notebook_id": "nb", "prompt": "x #FAIL"})
+        self.assertEqual(d["status"], "error")
+        self.assertTrue(d["hint"])
+        self.assertEqual(self.req("/api/query", {"notebook_id": "", "prompt": "x"})[0], 400)
+        self.assertEqual(self.req("/api/query", {"notebook_id": "n", "prompt": " "})[0], 400)
+        self.assertEqual(self.req("/api/jobs/nope")[0], 404)
         self.assertEqual(self.req("/api/nothing", {})[0], 404)
 
+    def test_cross_site_blocked(self):
+        body = {"notebook_id": "n", "prompt": "p"}
+        self.assertEqual(self.req("/api/query", body, {"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.req("/api/query", body, {"Sec-Fetch-Site": "cross-site",
+                                                        "Origin": "https://evil.example"})[0], 403)
 
-class PasswordTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.srv = make_server(MockBackend(delay=0), "127.0.0.1", 0, password="蓮花-secret")
-        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+    def test_behind_cloudflare_tunnel(self):
+        """Cloudflare Tunnel 把 Host 改成內部位址時，同站請求仍要能用。"""
+        body = {"notebook_id": "n", "prompt": "p"}
+        # 瀏覽器標了 same-origin，Host 被改成 gnqt:8590
+        h = {"Origin": "https://gnqt.example.com", "Sec-Fetch-Site": "same-origin", "Host": "gnqt:8590",
+             "CF-Connecting-IP": "203.0.113.9"}
+        self.assertEqual(self.req("/api/query", body, h)[0], 202)
+        # 沒有 Sec-Fetch-Site，但代理有帶 X-Forwarded-Host
+        h = {"Origin": "https://gnqt.example.com", "Host": "gnqt:8590", "X-Forwarded-Host": "gnqt.example.com"}
+        self.assertEqual(self.req("/api/query", body, h)[0], 202)
+        status, raw, _ = self.req("/api/admin/jobs", pw="蓮花-secret")
+        self.assertIn("203.0.113.9", [j["client"] for j in json.loads(raw)["jobs"]])
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
-        cls.srv.server_close()
-
-    def get(self, path, pw=None, body=None):
-        h = {"Content-Type": "application/json"}
-        if pw is not None:
-            h["Authorization"] = "Basic " + base64.b64encode(("any:" + pw).encode("utf-8")).decode()
-        data = None if body is None else json.dumps(body).encode("utf-8")
-        try:
-            with urllib.request.urlopen(urllib.request.Request(self.base + path, data=data, headers=h)) as r:
-                return r.status, r.headers
-        except urllib.error.HTTPError as e:
-            return e.code, e.headers
-
-    def test_requires_password(self):
-        status, headers = self.get("/")
-        self.assertEqual(status, 401)
-        self.assertIn("Basic", headers["WWW-Authenticate"])
-        self.assertEqual(self.get("/api/notebooks", pw="wrong")[0], 401)
-        self.assertEqual(self.get("/api/query", body={"notebook_id": "n", "prompt": "p"})[0], 401)
-
-    def test_correct_password(self):
-        self.assertEqual(self.get("/", pw="蓮花-secret")[0], 200)
-        self.assertEqual(self.get("/api/query", pw="蓮花-secret", body={"notebook_id": "n", "prompt": "p"})[0], 200)
+    def test_admin_requires_password(self):
+        for path in ("/admin", "/admin.js", "/api/admin/status", "/api/admin/jobs"):
+            status, _, headers = self.req(path)
+            self.assertEqual(status, 401, path)
+            self.assertIn("Basic", headers["WWW-Authenticate"])
+            self.assertEqual(self.req(path, pw="wrong")[0], 401)
+            self.assertEqual(self.req(path, pw="蓮花-secret")[0], 200, path)
+        self.assertEqual(self.req("/api/admin/check-login", {})[0], 401)
+        status, raw, _ = self.req("/api/admin/check-login", {}, pw="蓮花-secret")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["ok"])
+        status, raw, _ = self.req("/api/admin/status", pw="蓮花-secret")
+        self.assertFalse(json.loads(raw)["protect_queries"])
 
     def test_healthz_open(self):
-        self.assertEqual(self.get("/healthz")[0], 200)
+        self.assertEqual(self.req("/healthz")[0], 200)
+
+
+class NoAdminPasswordTest(_ServerBase):
+    server_kwargs = {}
+
+    def test_admin_disabled(self):
+        self.assertEqual(self.req("/")[0], 200)
+        self.assertEqual(self.req("/admin")[0], 403)
+        self.assertEqual(self.req("/api/admin/status", pw="")[0], 403)
+        self.assertFalse(json.loads(self.req("/api/config")[1])["admin_enabled"])
+
+
+class ProtectQueriesTest(_ServerBase):
+    server_kwargs = {"password": "蓮花-secret", "protect_queries": True}
+
+    def test_everything_needs_password(self):
+        self.assertEqual(self.req("/")[0], 401)
+        self.assertEqual(self.req("/api/notebooks", pw="wrong")[0], 401)
+        self.assertEqual(self.req("/api/query", {"notebook_id": "n", "prompt": "p"})[0], 401)
+        self.assertEqual(self.req("/", pw="蓮花-secret")[0], 200)
+        self.assertEqual(self.query({"notebook_id": "n", "prompt": "p"}, pw="蓮花-secret")["status"], "done")
+        self.assertEqual(self.req("/healthz")[0], 200)
+
+
+class AllowedOriginsTest(_ServerBase):
+    server_kwargs = {"allowed_origins": ["https://gnqt.example.com/"]}
+
+    def test_allowed_origin(self):
+        body = {"notebook_id": "n", "prompt": "p"}
+        self.assertEqual(self.req("/api/query", body, {"Origin": "https://gnqt.example.com", "Host": "x"})[0], 202)
+        self.assertEqual(self.req("/api/query", body, {"Origin": "https://other.example", "Host": "x"})[0], 403)
 
 
 class StartupTest(unittest.TestCase):
-    def test_refuses_public_bind_without_password(self):
+    def _main(self, args, env):
         import server
-        env = dict(os.environ)
-        os.environ.pop("GNQT_PASSWORD", None)
-        os.environ.pop("GNQT_ALLOW_NO_PASSWORD", None)
+        saved = dict(os.environ)
+        for k in ("GNQT_PASSWORD", "GNQT_ADMIN_PASSWORD", "GNQT_PROTECT_QUERIES"):
+            os.environ.pop(k, None)
+        os.environ.update(env)
         try:
-            self.assertEqual(server.main(["--backend", "mock", "--host", "0.0.0.0", "--port", "0"]), 2)
+            return server.main(args)
         finally:
             os.environ.clear()
-            os.environ.update(env)
+            os.environ.update(saved)
+
+    def test_refuses_protect_queries_without_password(self):
+        self.assertEqual(self._main(["--backend", "mock", "--host", "0.0.0.0", "--port", "0"],
+                                    {"GNQT_PROTECT_QUERIES": "1"}), 2)
 
 
 class LoginHintTest(unittest.TestCase):

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GNQT 管理</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>GNQT 管理</h1>
+    <div class="spacer"></div>
+    <a class="ghost button" href="/">回主頁</a>
+  </header>
+  <main>
+    <section class="panel">
+      <h2>Google 登入狀態</h2>
+      <p class="muted">檢查伺服器上的 nlm 是否還登入著 Google（NotebookLM）。</p>
+      <button id="checkLogin" type="button" class="primary">檢查登入</button>
+      <pre id="loginResult" class="note" hidden></pre>
+    </section>
+    <section class="panel">
+      <h2>伺服器設定</h2>
+      <pre id="status" class="note">讀取中…</pre>
+    </section>
+    <section class="panel">
+      <h2>最近的查詢</h2>
+      <button id="refreshJobs" type="button">重新整理</button>
+      <div id="jobs" class="muted">讀取中…</div>
+    </section>
+  </main>
+  <script src="/admin.js"></script>
+</body>
+</html>
