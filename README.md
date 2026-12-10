@@ -139,7 +139,7 @@ docker compose pull
 docker compose up -d
 ```
 
-經文庫、專案、Google 登入和帳號設定都在 `/data`（volume，或你掛載的 `./data` 資料夾）裡，更新不會掉。用 `./data:/data` 掛載資料夾時，資料夾要讓 UID 1000 寫得進去：`sudo chown -R 1000:1000 data`。想固定用某一版，在 `.env` 把 `GNQT_IMAGE` 改成例如 `ghcr.io/jmedzen/gnqt:sha-abc1234`（每次建置的標籤可在 GitHub 倉庫的 Packages 頁面看到）。
+經文庫、專案、Google 登入和帳號設定都在 `/data`（volume，或你掛載的 `./data` 資料夾）裡，更新不會掉。用 `./data:/data` 掛載資料夾時，可以用 `PUID`、`PGID` 指定容器用哪個使用者執行（例如群暉 `PUID=1026`、`PGID=100`，預設 1000／1000）；啟動時會自動把 `data` 裡的檔案改成這個使用者擁有，不用再手動 `chown`。想固定用某一版，在 `.env` 把 `GNQT_IMAGE` 改成例如 `ghcr.io/jmedzen/gnqt:sha-abc1234`（每次建置的標籤可在 GitHub 倉庫的 Packages 頁面看到）。
 
 自己從原始碼建置時，要換 notebooklm-mcp-cli 的版本：`docker compose build --build-arg NLM_VERSION=新版本號`，再 `docker compose up -d`。
 

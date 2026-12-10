@@ -150,4 +150,20 @@ jobs:
           done
           curl -fsS "http://127.0.0.1:8590/api/projects/$PID" | grep -q '模擬回答'
           docker exec gnqt-smoke test -f "/data/projects/$PID.json"
+          docker exec gnqt-smoke sh -c 'test "$(stat -c %u /proc/1)" = 1000'
+          docker rm -f gnqt-smoke
+          # 群暉這類 PUID／PGID 設定：用指定的使用者執行，掛載的資料夾自動改擁有者
+          mkdir -p /tmp/smokedata/library && sudo chown -R 1000:1000 /tmp/smokedata
+          docker run -d --name gnqt-smoke -p 127.0.0.1:8590:8590 -v /tmp/smokedata:/data \
+            -e GNQT_BACKEND=mock -e PUID=1026 -e PGID=100 "${IMAGE}:sha-${GITHUB_SHA::7}"
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8590/healthz && break
+            sleep 1
+          done
+          curl -fsS -H 'Content-Type: application/json' -d '{"state":{"title":"puid","segments":[]}}' \
+            http://127.0.0.1:8590/api/projects > /dev/null
+          docker exec gnqt-smoke sh -c 'test "$(stat -c %u:%g /proc/1)" = 1026:100'
+          test "$(stat -c %u:%g /tmp/smokedata/library)" = 1026:100
+          test "$(sudo find /tmp/smokedata -name '*.json' -path '*projects*' -user 1026 | wc -l)" = 1
+          test "$(sudo stat -c %a /tmp/smokedata/nlm)" = 700
           docker rm -f gnqt-smoke

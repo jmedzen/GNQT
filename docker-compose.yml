@@ -27,8 +27,11 @@ services:
       GNQT_BACKEND: ${GNQT_BACKEND:-nlm}
       NLM_PROFILE: ${NLM_PROFILE:-}
       TZ: ${TZ:-Asia/Taipei}
+      # 用哪個使用者執行、/data 的檔案歸誰（群暉常見是 PUID=1026、PGID=100）
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
     volumes:
-      # 想直接用資料夾：改成 ./data:/data（資料夾要給 UID 1000 寫入）
+      # 想直接用資料夾：改成 ./data:/data（啟動時會自動改成 PUID／PGID 擁有）
       - gnqt-data:/data
 
   # 選用：Cloudflare Tunnel。只有加上 --profile tunnel 時才會啟動。

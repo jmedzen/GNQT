@@ -36,12 +36,16 @@ RUN pip install "opencc-python-reimplemented==${OPENCC_VERSION}" \
 WORKDIR /app
 COPY server.py gnqt_backends.py gnqt_library.py gnqt_accounts.py gnqt_projects.py gnqt_export.py ./
 COPY static ./static
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-USER gnqt
+# 容器以 root 啟動，入口程式依 PUID／PGID（預設 1000／1000）調整使用者、修正 /data 的擁有者，
+# 再降成那個使用者執行 GNQT。
+ENV PUID=1000 PGID=1000
 VOLUME ["/data"]
 EXPOSE 8590
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('GNQT_PORT','8590'), timeout=4)" || exit 1
 
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["python3", "server.py"]
