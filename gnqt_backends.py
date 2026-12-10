@@ -104,6 +104,7 @@ class MockBackend(Backend):
         self._lock = threading.Lock()
         self._conversations: Dict[str, int] = {}
         self._profiles: Dict[str, str] = {}
+        self._rate_seen: set = set()
 
     def info(self) -> Dict[str, Any]:
         return {"backend": self.name, "delay": self.delay}
@@ -144,6 +145,14 @@ class MockBackend(Backend):
         time.sleep(self.delay)
         if "#FAIL" in prompt:
             raise BackendError("（模擬）查詢失敗。", "這是測試用的失敗，把 #FAIL 拿掉再重試即可。")
+        if "#RATE" in prompt:
+            # 第一次模擬被 Google 限流，之後就成功（測試自動重試用）
+            key = hashlib.sha1(prompt.encode("utf-8")).hexdigest()
+            with self._lock:
+                seen = key in self._rate_seen
+                self._rate_seen.add(key)
+            if not seen:
+                raise BackendError("（模擬）Rate limit exceeded: too many requests.", "請稍後再試。")
 
         with self._lock:
             if conversation_id and not new_conversation and conversation_id in self._conversations:

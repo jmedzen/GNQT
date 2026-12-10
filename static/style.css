@@ -256,3 +256,26 @@ table.jobs td.actions button { margin: 2px 4px 2px 0; padding: 3px 10px; font-si
   .panel { padding: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* 專案、搜尋、匯出 */
+.projectbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 6px; }
+.projectbar button { margin-bottom: 0; }
+.projwrap { flex-direction: row; align-items: center; gap: 8px; margin: 0; font-size: 14px; color: var(--text); font-weight: 600; }
+.projwrap select { min-width: 260px; max-width: 520px; font-weight: 400; }
+.projhint { margin-left: 4px; }
+#projectNote { margin: 0 0 14px; }
+input[type="search"] { font: inherit; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--field); color: var(--text); }
+input[type="search"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
+.searchresults { background: var(--sunken); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 14px; max-height: 380px; overflow: auto; }
+.searchlist { list-style: none; margin: 0; padding: 0; }
+.searchlist li { padding: 8px 0; border-top: 1px solid var(--line); }
+.searchlist li:first-child { border-top: 0; }
+.srhead { display: flex; align-items: center; gap: 10px; }
+.srhead strong { font-family: var(--serif); }
+.srhead button { padding: 2px 10px; font-size: 12.5px; margin: 0; }
+.snippet { font-family: var(--serif); font-size: 14.5px; line-height: 1.8; margin: 4px 0 0; color: var(--text); }
+mark { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 0 2px; font-weight: 600; }
+.segheading { font-size: 12px; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 9px; font-family: var(--serif); }
+label.inline { flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.exportrow { border-top: 1px dashed var(--line); padding-top: 10px; }
+textarea[readonly] { opacity: .8; }

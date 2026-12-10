@@ -127,6 +127,7 @@ class Library:
         self.index_path = os.path.join(root, "index.json")
         self.lock = threading.RLock()
         self.items: List[Dict[str, Any]] = []
+        self._cache: Dict[str, Any] = {}
         self.error: Optional[str] = None
         try:
             os.makedirs(self.texts, exist_ok=True)
@@ -187,6 +188,59 @@ class Library:
             except OSError:
                 item["text"] = ""
         return item
+
+    # -------------------------------------------------- 搜尋
+    def _text_cached(self, item: Dict[str, Any]) -> str:
+        key = (item["id"], item.get("updated_at"))
+        hit = self._cache.get(item["id"])
+        if hit and hit[0] == key:
+            return hit[1]
+        try:
+            with open(self._text_path(item["id"]), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        self._cache[item["id"]] = (key, text)
+        return text
+
+    def search(self, query: str, variants: Optional[List[str]] = None, limit: int = 50,
+               per_item: int = 3, context: int = 24) -> Dict[str, Any]:
+        """全文搜尋。換行和空白不影響比對（「五蘊\n皆空」也找得到「五蘊皆空」）。
+
+        variants：同一個詞的其他寫法（例如繁簡轉換後的字串），一起找。
+        """
+        self._check()
+        terms = []
+        for t in [query] + list(variants or []):
+            t = re.sub(r"\s+", "", t or "")
+            if t and t not in terms:
+                terms.append(t)
+        if not terms:
+            return {"results": [], "total_items": 0, "total_hits": 0}
+        pattern = re.compile("|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True)))
+        with self.lock:
+            items = [dict(i) for i in self.items]
+            texts = {i["id"]: self._text_cached(i) for i in items}
+        results = []
+        total_hits = 0
+        for it in items:
+            flat = re.sub(r"\s+", "", texts[it["id"]])
+            title_hit = bool(pattern.search(it.get("title", "")))
+            hits = list(pattern.finditer(flat))
+            if not hits and not title_hit:
+                continue
+            total_hits += len(hits)
+            snippets = []
+            for m in hits[:per_item]:
+                a, b = max(0, m.start() - context), min(len(flat), m.end() + context)
+                snippets.append({"before": ("…" if a > 0 else "") + flat[a:m.start()], "match": m.group(0),
+                                 "after": flat[m.end():b] + ("…" if b < len(flat) else "")})
+            results.append({"id": it["id"], "title": it.get("title", ""), "folder": it.get("folder", ""),
+                            "type": it.get("type", ""), "count": len(hits), "title_hit": title_hit,
+                            "snippets": snippets})
+        results.sort(key=lambda r: (not r["title_hit"], -r["count"]))
+        return {"results": results[:limit], "total_items": len(results), "total_hits": total_hits,
+                "terms": terms}
 
     # -------------------------------------------------- 寫入
     def add(self, path: str, raw: bytes, folder_prefix: str = "", on_conflict: str = "skip") -> Dict[str, Any]:

@@ -12,6 +12,8 @@
   GNQT_ALLOWED_ORIGINS  額外允許的網址來源，逗號分隔，例如 https://gnqt.example.com
   GNQT_MAX_JOBS         同時查詢 Gemini Notebook 的上限（預設 2），其餘排隊。
   GNQT_LIBRARY_DIR      經文庫存放位置（預設 ./data/library；Docker 裡是 /data/library）。
+  GNQT_PROJECTS_DIR     專案存放位置（預設和經文庫同一層的 projects）。
+  GNQT_RETRY_WAIT       背景查詢被 Google 限流時，第一次等幾秒再重試（預設 60，之後加倍）。
 
 經文庫：任何人都能瀏覽、載入經文；上傳、編輯、刪除、排序要管理密碼。
 
@@ -43,6 +45,8 @@ from urllib.parse import parse_qs, urlsplit
 from gnqt_backends import Backend, BackendError, make_backend
 from gnqt_accounts import AccountError, Accounts
 from gnqt_library import TYPES as LIBRARY_TYPES, Library, LibraryError
+from gnqt_projects import ProjectError, Projects
+import gnqt_export
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 PUBLIC_FILES = {
@@ -59,6 +63,7 @@ ADMIN_FILES = {
     "/admin.js": "admin.js",
 }
 MAX_BODY = 2 * 1024 * 1024
+MAX_PROJECT = int(float(os.environ.get("GNQT_MAX_PROJECT_MB", "64")) * 1024 * 1024)
 MAX_UPLOAD = int(float(os.environ.get("GNQT_MAX_UPLOAD_MB", "20")) * 1024 * 1024)
 DEFAULT_LIBRARY = os.environ.get("GNQT_LIBRARY_DIR") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data", "library")
@@ -124,6 +129,20 @@ class JobManager:
             finally:
                 job["finished_at"] = time.time()
 
+    def run_sync(self, notebook_id: str, prompt: str, conversation_id: Optional[str],
+                 new_conversation: bool, client: str, account: Optional[str] = None) -> Dict[str, Any]:
+        """在目前的執行緒查一次（背景查詢用），一樣受同時查詢上限管制，也列在管理頁。"""
+        job = {
+            "id": secrets.token_urlsafe(12), "status": "queued", "created_at": time.time(),
+            "finished_at": None, "client": client, "notebook_id": notebook_id, "account": account,
+            "prompt_chars": len(prompt), "answer": None, "conversation_id": None, "error": None, "hint": None,
+        }
+        with self.lock:
+            self.jobs[job["id"]] = job
+            self._prune()
+        self._run(job, prompt, conversation_id, new_conversation)
+        return job
+
     def get(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
             return self.jobs.get(job_id)
@@ -166,6 +185,7 @@ class Handler(BaseHTTPRequestHandler):
     jobs: JobManager = None  # type: ignore[assignment]
     library: Library = None  # type: ignore[assignment]
     accounts: Accounts = None  # type: ignore[assignment]
+    projects: Projects = None  # type: ignore[assignment]
     password: str = ""
     protect_queries: bool = False
     allowed_origins: tuple = ()
@@ -211,8 +231,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("bad body length")
         return self.rfile.read(length) if length else b""
 
-    def _read_json(self) -> Any:
-        raw = self._read_raw(MAX_BODY) or b"{}"
+    def _read_json(self, limit: int = MAX_BODY) -> Any:
+        raw = self._read_raw(limit) or b"{}"
         data = json.loads(raw.decode("utf-8") or "{}")
         if not isinstance(data, dict):
             raise ValueError("not an object")
@@ -317,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
             info.pop("nlm_bin", None)
             info.pop("profile", None)
             info["admin_enabled"] = bool(self.password)
+            info["convert"] = gnqt_export.opencc_available()
+            info["projects_error"] = self.projects.error
             return self._send_json(info)
         if path == "/api/accounts":
             return self._send_json({"accounts": self.accounts.public_list()})
@@ -333,6 +355,27 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._send_json({"items": self.library.list(), "types": list(LIBRARY_TYPES)})
             except LibraryError as e:
+                return self._send_json({"error": e.message}, e.status)
+        if path == "/api/library/search":
+            q = parse_qs(urlsplit(self.path).query)
+            term = (q.get("q") or [""])[0].strip()
+            if not term:
+                return self._send_json({"results": [], "total_items": 0, "total_hits": 0})
+            if len(term) > 100:
+                return self._send_json({"error": "搜尋的字太長了。"}, 400)
+            try:
+                return self._send_json(self.library.search(term, gnqt_export.search_variants(term)))
+            except LibraryError as e:
+                return self._send_json({"error": e.message}, e.status)
+        if path == "/api/projects":
+            try:
+                return self._send_json({"projects": self.projects.list()})
+            except ProjectError as e:
+                return self._send_json({"error": e.message}, e.status)
+        if path.startswith("/api/projects/"):
+            try:
+                return self._send_json(self.projects.get(path[len("/api/projects/"):]))
+            except ProjectError as e:
                 return self._send_json({"error": e.message}, e.status)
         if path.startswith("/api/library/"):
             try:
@@ -377,6 +420,10 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "forbidden（來源網址不符）",
                 "hint": "如果你是透過自己的網址連進來，請把它加進 GNQT_ALLOWED_ORIGINS。",
             }, 403)
+        if path == "/api/projects" or path.startswith("/api/projects/"):
+            return self._projects_write(path[len("/api/projects"):].strip("/"))
+        if path in ("/api/export/docx", "/api/convert"):
+            return self._export(path)
         if path != "/api/query":
             return self._send_json({"error": "not found"}, 404)
         try:
@@ -396,6 +443,69 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "提示是空的。"}, 400)
         job = self.jobs.submit(notebook_id, prompt, conversation_id, new_conversation, self.client_label(), account)
         self._send_json(public_job(job), 202)
+
+    def _projects_write(self, rest: str) -> None:
+        pr = self.projects
+        try:
+            body = self._read_json(MAX_PROJECT)
+        except ValueError:
+            return self._send_json({"error": "專案太大或格式錯誤。"}, 400)
+        except UnicodeDecodeError:
+            return self._send_json({"error": "請求格式錯誤"}, 400)
+        parts = rest.split("/") if rest else []
+        try:
+            if not parts:
+                return self._send_json(pr.create(body.get("state")), 201)
+            pid = parts[0]
+            action = parts[1] if len(parts) > 1 else "save"
+            if action == "save" and len(parts) == 1:
+                return self._send_json(pr.save(pid, body.get("state"), body.get("base_rev") or 0,
+                                               body.get("seg_rev") or 0))
+            if action == "delete":
+                pr.delete(pid)
+                return self._send_json({"ok": True})
+            if action == "run":
+                ids = body.get("ids")
+                if not isinstance(ids, list):
+                    return self._send_json({"error": "請求格式錯誤"}, 400)
+                run = pr.start_run(pid, [str(i) for i in ids], self.accounts.resolve, self.client_label())
+                return self._send_json({"run": run}, 202)
+            if action == "stop":
+                return self._send_json({"run": pr.stop_run(pid)})
+        except ProjectError as e:
+            out = {"error": e.message}
+            out.update(e.extra)
+            return self._send_json(out, e.status)
+        except AccountError as e:
+            return self._send_json({"error": e.message}, e.status)
+        except OSError as e:
+            return self._send_json({"error": "寫入專案失敗：" + str(e)}, 500)
+        return self._send_json({"error": "not found"}, 404)
+
+    def _export(self, path: str) -> None:
+        try:
+            body = self._read_json(MAX_PROJECT)
+        except (ValueError, UnicodeDecodeError):
+            return self._send_json({"error": "請求格式錯誤"}, 400)
+        text = str(body.get("markdown") or body.get("text") or "")
+        to = str(body.get("to") or "")
+        try:
+            if to:
+                text = gnqt_export.convert(text, to)
+        except RuntimeError as e:
+            return self._send_json({"error": str(e)}, 501)
+        if path == "/api/convert":
+            return self._send_json({"text": text})
+        title = str(body.get("title") or "")
+        if to:
+            title = gnqt_export.convert(title, to)
+        data = gnqt_export.markdown_to_docx(text, title, "s" if to == "s" else "t")
+        from urllib.parse import quote
+        fname = gnqt_export.safe_filename(title, ".docx")
+        self._send_bytes(data, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 200, {
+            "Content-Disposition": "attachment; filename=\"gnqt.docx\"; filename*=UTF-8''" + quote(fname),
+            "Cache-Control": "no-store",
+        })
 
     def _library_write(self, action: str) -> None:
         lib = self.library
@@ -477,6 +587,9 @@ class Handler(BaseHTTPRequestHandler):
             "library_dir": self.library.root,
             "library_error": self.library.error,
             "library_count": len(self.library.items),
+            "projects_dir": self.projects.root,
+            "projects_error": self.projects.error,
+            "convert_available": gnqt_export.opencc_available(),
             "active_account": self.accounts.active(),
             "jobs": self.jobs.counts(),
             "request_headers": {
@@ -497,10 +610,15 @@ def make_server(
     max_jobs: int = 2,
     library_dir: Optional[str] = None,
     default_profile: Optional[str] = None,
+    projects_dir: Optional[str] = None,
 ) -> ThreadingHTTPServer:
+    jobs = JobManager(backend, max_jobs)
+    lib_root = os.path.dirname(os.path.abspath(library_dir or DEFAULT_LIBRARY))
     attrs = {
         "backend": backend,
-        "jobs": JobManager(backend, max_jobs),
+        "jobs": jobs,
+        "projects": Projects(projects_dir or os.environ.get("GNQT_PROJECTS_DIR")
+                             or os.path.join(lib_root, "projects"), jobs),
         "library": Library(library_dir or DEFAULT_LIBRARY),
         "accounts": Accounts(backend, os.path.join(os.path.dirname(os.path.abspath(library_dir or DEFAULT_LIBRARY)),
                                                    "accounts.json"), default_profile),

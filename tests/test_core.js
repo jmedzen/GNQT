@@ -61,4 +61,31 @@ assert.strictEqual(art2, "## 色即是空色即是空色即是空色即是空…
 assert.strictEqual(G.mergeArticle([{ text: "x", answer: "y" }], { headingStyle: "none" }), "> x\n\ny\n");
 assert.strictEqual(G.markdownToText("# T\n\n> 經\n\n**粗**"), "T\n\n經\n\n粗");
 
+// 依卷、品、科判分段
+assert.deepStrictEqual(G.headingOf("大方廣佛華嚴經卷第一"), { level: 1, text: "大方廣佛華嚴經卷第一" });
+assert.strictEqual(G.headingOf("卷下").level, 1);
+assert.strictEqual(G.headingOf("法會因由分第一").level, 2);
+assert.strictEqual(G.headingOf("序品第一").level, 2);
+assert.strictEqual(G.headingOf("乙二、發起序").level, 4);
+assert.strictEqual(G.headingOf("一、總說").level, 3);
+assert.strictEqual(G.headingOf("佛說此經已。"), null);
+assert.strictEqual(G.headingOf("華嚴經"), null);
+const lotus = "妙法蓮華經卷第一\n序品第一\n如是我聞。\n\n與大比丘眾俱。\n方便品第二\n爾時世尊。\n妙法蓮華經卷第二\n譬喻品第三\n爾時舍利弗。";
+const st = G.segmentStructured(lotus, { maxChars: 300 });
+assert.strictEqual(st.headings, 5);
+assert.deepStrictEqual(st.segments.map((x) => x.text), ["如是我聞。", "與大比丘眾俱。", "爾時世尊。", "爾時舍利弗。"]);
+assert.strictEqual(G.headingLabel(st.segments[2].heading), "妙法蓮華經卷第一 方便品第二");
+assert.deepStrictEqual(G.segment(lotus, { mode: "structure" }), st.segments.map((x) => x.text));
+assert.strictEqual(G.segmentStructured("一。\n\n二。").headings, 0);
+const merged = G.mergeArticle(st.segments.map((x) => Object.assign({ answer: "答" }, x)), { includeOriginal: false });
+assert.strictEqual(merged,
+  "## 妙法蓮華經卷第一\n\n### 序品第一\n\n#### 第一段\n\n答\n\n#### 第二段\n\n答\n\n### 方便品第二\n\n#### 第一段\n\n答\n\n" +
+  "## 妙法蓮華經卷第二\n\n### 譬喻品第三\n\n#### 第一段\n\n答\n");
+const kp = G.segmentStructured("甲一、序分\n如是我聞。\n甲二、正宗分\n佛告須菩提。").segments;
+assert.strictEqual(G.mergeArticle(kp.map((x) => Object.assign({ answer: "答" }, x)), { includeOriginal: false, headingStyle: "none" }),
+  "## 甲一、序分\n\n答\n\n## 甲二、正宗分\n\n答\n");
+assert.ok(G.renderPrompt("{heading}：{segment}", { heading: "卷一 序品", segment: "X" }) === "卷一 序品：X");
+
+assert.strictEqual(G.markdownToHtml("# 題<x>\n\n## 卷一\n\n> 經一\n> 經二\n\n說**明**\n第二行"),
+  "<h1>題&lt;x&gt;</h1>\n<h2>卷一</h2>\n<blockquote>經一<br>經二</blockquote>\n<p>說<strong>明</strong><br>第二行</p>");
 console.log("core.js: all tests passed");

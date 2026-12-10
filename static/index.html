@@ -14,12 +14,20 @@
     <div class="spacer"></div>
     <button id="exportProject" type="button" class="ghost">匯出專案</button>
     <label class="ghost button">匯入專案<input id="importProject" type="file" accept=".json,application/json" hidden></label>
-    <button id="resetAll" type="button" class="ghost danger">清除全部</button>
     <label class="themewrap" title="主題">主題<select class="themepick" aria-label="主題"></select></label>
     <a id="adminLink" class="ghost button" href="/admin" hidden>管理與經文庫</a>
   </header>
 
   <main>
+    <section class="projectbar" id="projectBar">
+      <label class="projwrap">專案
+        <select id="projectPick"><option value="">（讀取中…）</option></select>
+      </label>
+      <button id="projectNew" type="button">＋ 新專案</button>
+      <button id="projectDelete" type="button" class="ghost danger" disabled>刪除專案</button>
+      <span class="muted small projhint">專案存在伺服器上，換台電腦打開也能接著做。</span>
+    </section>
+    <p id="projectNote" class="muted small" hidden></p>
     <!-- 1. 經文 -->
     <section class="panel" id="step1">
       <h2><span class="step">1</span>貼上經文並分段</h2>
@@ -30,6 +38,13 @@
         <button id="libraryLoad" type="button">載入這篇</button>
         <button id="libraryRefresh" type="button" class="ghost">重新讀取</button>
       </div>
+      <div class="row" id="searchRow">
+        <label class="grow">搜尋經文庫（全文）
+          <input id="librarySearch" type="search" placeholder="例如：般若、色即是空（繁簡都會找）">
+        </label>
+        <button id="librarySearchBtn" type="button">搜尋</button>
+      </div>
+      <div id="searchResults" class="searchresults" hidden></div>
       <p id="libraryNote" class="muted small" hidden></p>
       <div class="row">
         <label class="grow">經名（文章標題）
@@ -44,6 +59,7 @@
         <label>分段方式
           <select id="segMode">
             <option value="paragraph">按段落（空行）</option>
+            <option value="structure">依卷、品、科判</option>
             <option value="sentence">按句子湊成固定長度</option>
             <option value="line">每行一段</option>
             <option value="delimiter">按自訂分隔符號</option>
@@ -59,7 +75,8 @@
         <div class="spacer"></div>
         <button id="doSegment" type="button" class="primary">分段</button>
       </div>
-      <p class="muted small">「每段最多字數」設 0 表示不限制；超過的段落會在句號、問號等處切開。分段後仍可在下面逐段調整。</p>
+      <p id="segNote" class="muted small" hidden></p>
+      <p class="muted small">「每段最多字數」設 0 表示不限制；超過的段落會在句號、問號等處切開。「依卷、品、科判」會認出「卷第一」「序品第一」「法會因由分第一」「甲一、」這類標題行，合併時變成章節。分段後仍可在下面逐段調整。</p>
     </section>
 
     <!-- 2. 查詢 -->
@@ -83,7 +100,7 @@
         <summary>每段的提示（可修改）</summary>
         <textarea id="promptTemplate" rows="9"></textarea>
         <div class="row">
-          <span class="muted small">可用的代換：{segment} 本段經文、{index} 第幾段、{total} 總段數、{title} 經名、{prev} 上一段經文、{next} 下一段經文</span>
+          <span class="muted small">可用的代換：{segment} 本段經文、{index} 第幾段、{total} 總段數、{title} 經名、{prev} 上一段經文、{next} 下一段經文、{heading} 所在的卷、品、科判</span>
           <div class="spacer"></div>
           <button id="resetPrompt" type="button" class="ghost">還原預設提示</button>
         </div>
@@ -145,6 +162,18 @@
         <button id="downloadMd" type="button" class="ghost">下載 .md</button>
         <button id="downloadTxt" type="button" class="ghost">下載 .txt</button>
       </div>
+      <div class="row actions exportrow">
+        <label class="inline">字體
+          <select id="exportVariant">
+            <option value="">原樣</option>
+            <option value="t">繁體</option>
+            <option value="s">簡體</option>
+          </select>
+        </label>
+        <button id="downloadDocx" type="button">下載 Word</button>
+        <button id="printPdf" type="button">列印／存成 PDF</button>
+        <span class="muted small">字體選擇也套用在 .md、.txt。</span>
+      </div>
       <p id="mergeNote" class="muted small"></p>
       <textarea id="article" rows="18" placeholder="按「合併」後，文章會出現在這裡，也可以直接修改。"></textarea>
     </section>
@@ -154,6 +183,7 @@
     <li class="segment">
       <div class="seghead">
         <span class="segno"></span>
+        <span class="segheading" hidden></span>
         <span class="segchars muted small"></span>
         <span class="status"></span>
         <div class="spacer"></div>

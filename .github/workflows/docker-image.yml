@@ -132,4 +132,22 @@ jobs:
           curl -fsS http://127.0.0.1:8590/api/library | grep -q smoke
           curl -fsS -u x:smoke http://127.0.0.1:8590/api/admin/accounts
           docker exec gnqt-smoke nlm --help > /dev/null
+          # 繁簡轉換、Word 匯出、全文搜尋、專案與背景查詢
+          curl -fsS http://127.0.0.1:8590/api/config | grep -q '"convert": true'
+          curl -fsS -H 'Content-Type: application/json' -d '{"text":"般若波羅蜜多心經","to":"s"}' \
+            http://127.0.0.1:8590/api/convert | grep -q '般若波罗蜜多心经'
+          curl -fsS -H 'Content-Type: application/json' -d '{"markdown":"# 心經\n\n## 卷上\n\n內文","title":"心經","to":"s"}' \
+            -o /tmp/smoke.docx http://127.0.0.1:8590/api/export/docx
+          python3 -c "import zipfile; z = zipfile.ZipFile('/tmp/smoke.docx'); assert '心经' in z.read('word/document.xml').decode()"
+          curl -fsS 'http://127.0.0.1:8590/api/library/search?q=%E5%A6%82%E6%98%AF' | grep -q smoke
+          PID=$(curl -fsS -H 'Content-Type: application/json' \
+            -d '{"state":{"title":"smoke","notebookId":"nb","promptTemplate":"{segment}","segments":[{"id":"a","text":"如是我聞"}]}}' \
+            http://127.0.0.1:8590/api/projects | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
+          curl -fsS -H 'Content-Type: application/json' -d '{"ids":["a"]}' "http://127.0.0.1:8590/api/projects/$PID/run"
+          for i in $(seq 1 30); do
+            curl -fsS "http://127.0.0.1:8590/api/projects/$PID" | grep -q '"status": "done"' && break
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:8590/api/projects/$PID" | grep -q '模擬回答'
+          docker exec gnqt-smoke test -f "/data/projects/$PID.json"
           docker rm -f gnqt-smoke
