@@ -57,8 +57,10 @@ jobs:
           node-version: "22"
       - name: 安裝 Chromium 與中文字型
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-cjk
+          for i in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk && break
+            sleep 15
+          done
           npm install --no-save --prefix /tmp/pw playwright@1
           /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
       - name: 截圖
