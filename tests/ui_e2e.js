@@ -28,7 +28,7 @@ async function waitFor(fn, label, timeout = 15000) {
 }
 
 async function main() {
-  const srv = EXTERNAL ? { kill() {} } : spawn("python3", ["server.py", "--backend", "mock", "--mock-delay", "0.05", "--port", String(PORT)], {
+  const srv = EXTERNAL ? { kill() {} } : spawn("python3", ["server.py", "--backend", "mock", "--mock-delay", "0.05", "--port", String(PORT), "--library-dir", require("fs").mkdtempSync(require("os").tmpdir() + "/gnqt-e2e-") + "/library"], {
     cwd: ROOT, env: { ...process.env, GNQT_QUIET: "1" }, stdio: ["ignore", "pipe", "inherit"],
   });
   let queries = 0;

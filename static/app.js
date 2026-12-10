@@ -155,7 +155,8 @@
     sel.innerHTML = "";
     sel.appendChild(option("", "（讀取中…）"));
     errEl.hidden = true;
-    api("/api/notebooks").then(function (data) {
+    var acct = state.account ? "?account=" + encodeURIComponent(state.account) : "";
+    api("/api/notebooks" + acct).then(function (data) {
       sel.innerHTML = "";
       sel.appendChild(option("", data.notebooks.length ? "（請選擇筆記本）" : "（沒有筆記本）"));
       data.notebooks.forEach(function (nb) {
@@ -171,6 +172,75 @@
       errEl.textContent = "讀取筆記本清單失敗：" + e.message + (e.hint ? "　" + e.hint : "") + "　也可以直接在右邊輸入筆記本 ID。";
       errEl.hidden = false;
     });
+  }
+
+  // ------------------------------------------------------------ Google 帳號
+  function loadAccounts() {
+    return api("/api/accounts").then(function (data) {
+      var sel = $("accountSelect");
+      sel.innerHTML = "";
+      var list = data.accounts || [];
+      var names = list.map(function (a) { return a.name; });
+      if (state.account && names.indexOf(state.account) < 0) state.account = "";
+      list.forEach(function (a) {
+        sel.appendChild(option(a.name, a.label + (a.active ? "（預設）" : "")));
+      });
+      // 沒有自己選過就跟著管理頁的預設帳號走（不記下來，預設改了也會跟著變）
+      var act = list.filter(function (a) { return a.active; })[0];
+      sel.value = state.account || (act ? act.name : "");
+      $("accountWrap").hidden = list.length < 2;
+    }).catch(function () { $("accountWrap").hidden = true; });
+  }
+
+  // ------------------------------------------------------------ 經文庫
+  function folderLabel(folder) { return folder ? folder : "（最上層）"; }
+
+  function loadLibrary() {
+    var sel = $("libraryPick");
+    var note = $("libraryNote");
+    sel.innerHTML = "";
+    sel.appendChild(option("", "（讀取中…）"));
+    note.hidden = true;
+    api("/api/library").then(function (data) {
+      sel.innerHTML = "";
+      if (!data.items.length) {
+        sel.appendChild(option("", "（經文庫是空的）"));
+        note.textContent = "經文庫還沒有經文。到「管理與經文庫」頁面上傳，或直接在下面貼上經文。";
+        note.hidden = false;
+        return;
+      }
+      sel.appendChild(option("", "（請選擇經文，共 " + data.items.length + " 篇）"));
+      var groupsByFolder = {};
+      data.items.forEach(function (it) {
+        var group = groupsByFolder[it.folder];
+        if (!group) {
+          group = groupsByFolder[it.folder] = document.createElement("optgroup");
+          group.label = folderLabel(it.folder);
+          sel.appendChild(group);
+        }
+        group.appendChild(option(it.id, it.title + "（" + it.type + "，" + it.chars + " 字）"));
+      });
+      if (state.libraryId) sel.value = state.libraryId;
+    }).catch(function (e) {
+      sel.innerHTML = "";
+      sel.appendChild(option("", "（無法讀取經文庫）"));
+      note.textContent = "讀取經文庫失敗：" + e.message;
+      note.hidden = false;
+    });
+  }
+
+  function loadFromLibrary() {
+    var id = $("libraryPick").value;
+    if (!id) { alertMsg("請先從清單選一篇經文。"); return; }
+    if (state.sourceText.trim() && !confirm("載入後會取代目前的經文（已分好的段落和回答不會動，要重新按「分段」）。確定嗎？")) return;
+    api("/api/library/" + encodeURIComponent(id)).then(function (it) {
+      state.libraryId = it.id;
+      state.title = it.title; $("title").value = it.title;
+      state.sourceText = it.text; $("sourceText").value = it.text;
+      save(); updateSourceCount(); updatePreview();
+      $("libraryNote").textContent = "已載入「" + it.title + "」，可以按「分段」了。";
+      $("libraryNote").hidden = false;
+    }).catch(function (e) { alertMsg("載入失敗：" + e.message); });
   }
 
   function option(value, label) {
@@ -371,6 +441,7 @@
       controllers.push(ctrl);
       return queryJob({
         notebook_id: nb,
+        account: state.account || "",
         prompt: promptFor(i),
         conversation_id: continueConv ? conversationId || null : null,
         new_conversation: !(continueConv && conversationId),
@@ -513,6 +584,13 @@
   });
   $("downloadMd").addEventListener("click", function () { download(fileName(".md"), articleText(), "text/markdown"); });
   $("downloadTxt").addEventListener("click", function () { download(fileName(".txt"), G.markdownToText(articleText()), "text/plain"); });
+  $("accountSelect").addEventListener("change", function (e) {
+    state.account = e.target.value;
+    state.notebookSelect = "";
+    save(); loadNotebooks();
+  });
+  $("libraryLoad").addEventListener("click", loadFromLibrary);
+  $("libraryRefresh").addEventListener("click", loadLibrary);
   $("loadFile").addEventListener("change", function (e) {
     var f = e.target.files[0];
     if (!f) return;
@@ -534,5 +612,6 @@
   window.addEventListener("beforeunload", function () { localStorage.setItem(STORE_KEY, JSON.stringify(state)); });
 
   loadConfig();
-  loadNotebooks();
+  loadAccounts().then(loadNotebooks);
+  loadLibrary();
 })();

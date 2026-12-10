@@ -3,8 +3,14 @@
 在瀏覽器裡貼上經文，分成若干段，逐段送到 Gemini Notebook（舊名 NotebookLM）請它根據筆記本裡的資料來源解說，最後把各段的回答合併成一篇文章（Markdown 或純文字）。
 
 ```
-貼上經文 → 分段（可手動調整）→ 逐段問 Gemini Notebook → 合併成文章 → 下載 .md / .txt
+從經文庫選經文（或直接貼上）→ 分段（可手動調整）→ 逐段問 Gemini Notebook → 合併成文章 → 下載 .md / .txt
 ```
+
+另外有：
+
+- **經文庫**：在管理頁上傳經論原文（單檔、多檔或整個資料夾），依資料夾整理、可編輯、刪除、排序，主頁第 1 步直接選來分段。
+- **多個 Google 帳號**：在管理頁用網頁登入多個帳號，選一個當預設，主頁也能逐次切換。
+- **六種主題**：三個淡色（宣紙、青瓷、蓮暉）、三個暗色（松煙、檀香、黛夜），右上角切換，瀏覽器會記住。
 
 查詢透過社群工具 [notebooklm-mcp-cli](https://github.com/jacob-bd/gemini-notebook-mcp-cli) 的 `nlm` 指令完成。伺服器本身只用 Python 標準函式庫，不需要另外安裝套件。
 
@@ -41,7 +47,7 @@ docker compose pull
 docker compose up -d
 ```
 
-用瀏覽器打開 `http://伺服器位址:8590` 就能用。管理頁在 `http://伺服器位址:8590/admin`，帳號隨便填，密碼填 `.env` 裡的 `GNQT_ADMIN_PASSWORD`。管理頁可以檢查 Google 登入是否還有效、看最近的查詢和來源 IP。看記錄用 `docker compose logs -f`。
+用瀏覽器打開 `http://伺服器位址:8590` 就能用。管理頁在 `http://伺服器位址:8590/admin`，帳號隨便填，密碼填 `.env` 裡的 `GNQT_ADMIN_PASSWORD`。管理頁可以管理經文庫、登入與切換 Google 帳號、看最近的查詢和來源 IP。看記錄用 `docker compose logs -f`。
 
 這時還沒登入 Google，介面會顯示讀不到筆記本清單。想先試介面，可以在 `.env` 裡把 `GNQT_BACKEND` 改成 `mock`（模擬回答），再執行一次 `docker compose up -d`。
 
@@ -54,37 +60,43 @@ docker run -d --name gnqt --restart unless-stopped -p 8590:8590 \
 
 想自己從原始碼建置的話：`git clone https://github.com/jmedzen/gnqt.git`，進資料夾設好 `.env`，執行 `docker compose up -d --build`。
 
-### 3. 在伺服器上登入 Google（只要做一次）
+### 3. 登入 Google 帳號（在管理頁，用你的 Mac 瀏覽器）
 
-伺服器沒有螢幕和瀏覽器，不能用一般的 `nlm login`。這裡用 nlm 本身提供的「匯入 cookies」登入方式（`nlm login --manual`）：從你平常用的電腦上，把已登入的 Gemini Notebook 網頁的 cookies 複製出來，交給伺服器上的 nlm。
+伺服器（NAS）上沒有螢幕和瀏覽器，Google 也不讓別的網站代為登入，所以做法是：**在你自己的 Mac 瀏覽器登入 Gemini Notebook，把登入資料複製貼到 GNQT 的管理頁**。GNQT 會交給容器裡的 nlm（`nlm login --manual`）驗證並保存。可以登入多個帳號。
 
-1. 在你的電腦上用 Chrome 打開 <https://notebooklm.google.com>，用要使用的 Google 帳號登入，確認看得到筆記本。
-2. 按 `⌥⌘I`（Windows 是 `F12`）打開開發者工具，切到 **Network（網路）** 分頁，然後重新整理網頁。
-3. 在清單最上面找到 `notebooklm.google.com` 那一筆，按右鍵，選 **Copy → Copy as cURL**。
-4. 把複製到的內容貼進一個純文字檔，存成 `cookies.txt`，傳到伺服器上的 `gnqt` 資料夾（例如用 `scp`）。
-5. 在伺服器的 `gnqt` 資料夾執行：
+**Chrome（Mac）：**
 
-   ```bash
-   docker compose exec -T gnqt sh -c 'cat > /tmp/cookies.txt' < cookies.txt
-   docker compose exec gnqt nlm login --manual --file /tmp/cookies.txt
-   docker compose exec gnqt rm /tmp/cookies.txt
-   rm cookies.txt
-   ```
+1. 打開 <https://notebooklm.google.com>，用要加入的 Google 帳號登入，確認看得到筆記本。
+2. 按 `⌥⌘I` 打開開發者工具，切到 **Network（網路）** 分頁，再按 `⌘R` 重新整理。
+3. 在清單最上面 `notebooklm.google.com` 那一筆按右鍵，選 **Copy → Copy as cURL**。
+4. 打開 GNQT 的管理頁 `/admin` →「Google 帳號」→「登入新帳號」，填帳號名稱（英文或數字，例如 `main`），貼上，按「登入這個帳號」。
 
-6. 確認登入成功、看得到筆記本：
+**Safari（Mac）：** 先到「設定 → 進階」勾選「顯示網頁開發者功能」，其餘一樣：`⌥⌘I` →「網路」→ 重新整理 → 在 `notebooklm.google.com` 那一筆按右鍵 →「拷貝為 cURL」。
 
-   ```bash
-   docker compose exec gnqt nlm login --check
-   docker compose exec gnqt nlm notebook list
-   ```
+登入後在管理頁可以：
 
-回到網頁按「重新讀取」，就能選筆記本了。
+- 看每個帳號對應的 Google 帳號（Email）、按「檢查登入」確認還有效。
+- 「設為預設」：主頁沒特別選時用這個帳號。第一個登入的帳號自動成為預設。
+- 「改顯示名稱」：主頁上只看得到顯示名稱，看不到 Email。
+- 「刪除」：刪掉那個帳號的登入資料。
 
-`cookies.txt` 也可以用瀏覽器擴充功能（例如 Get cookies.txt LOCALLY）匯出的 Netscape 格式，nlm 都看得懂。
+主頁有兩個以上帳號時，第 2 步會出現「Google 帳號」選單，可以逐次切換；換帳號會重新讀那個帳號的筆記本清單。
 
-**請注意：** 這份 cookies 等於你的 Google 登入，拿到的人就能用你的帳號。不要寄給別人，匯入後立刻刪掉。登入資料會存在 Docker volume `gnqt-data` 裡，重開容器或更新程式都不會不見；所以這台伺服器本身也要顧好。
+**請注意：**
 
-登入通常可以用好幾個星期。哪天查詢出現「登入失效」，再做一次第 3 步就好。
+- 貼上的內容等於你的 Google 登入，拿到的人就能用你的帳號。GNQT 只把它寫進暫存檔交給 nlm，用完立刻刪除；不會存在網頁上、不會出現在記錄或管理頁裡。nlm 保存的登入在 `/data` 底下，所以伺服器和 `data` 資料夾本身要顧好。
+- 登入通常可以用好幾個星期。查詢出現「登入失效」時，照上面再做一次，帳號名稱填一樣的就會覆蓋。
+- 在 NAS 上用、從 Mac 登入是可以的：登入發生在 Mac 的瀏覽器，NAS 只是拿著同一份登入去查詢。少數情況 Google 會因為換了地點要求重新驗證，在家裡同一個網路通常比較穩。
+
+**為什麼不在網頁裡直接登入：** 評估過在容器裡跑一個瀏覽器、透過網頁遠端操作（noVNC）來登入 Google。這樣映像檔會多 500 MB 以上、需要更多記憶體，Google 也常把這種自動化瀏覽器的登入擋下來；而複製 cURL 只要一分鐘、在你自己的瀏覽器完成，所以採用後者。書籤小工具（bookmarklet）也不行，因為 Google 的登入 cookies 是瀏覽器不讓網頁程式讀的（HttpOnly）。
+
+想用指令也可以：
+
+```bash
+docker compose exec -T gnqt sh -c 'cat > /tmp/cookies.txt' < cookies.txt
+docker compose exec gnqt nlm login --manual --file /tmp/cookies.txt --profile main
+docker compose exec gnqt rm /tmp/cookies.txt
+```
 
 ### 4. 從外面連進來（Cloudflare Tunnel）
 
@@ -120,12 +132,14 @@ docker compose --profile tunnel up -d
 
 ### 更新
 
+在伺服器上放 `docker-compose.yml` 的資料夾執行：
+
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-登入資料在 volume 裡，更新不會掉。想固定用某一版，在 `.env` 把 `GNQT_IMAGE` 改成例如 `ghcr.io/jmedzen/gnqt:sha-abc1234`（每次建置的標籤可在 GitHub 倉庫的 Packages 頁面看到）。
+經文庫、Google 登入和帳號設定都在 `/data`（volume，或你掛載的 `./data` 資料夾）裡，更新不會掉。用 `./data:/data` 掛載資料夾時，資料夾要讓 UID 1000 寫得進去：`sudo chown -R 1000:1000 data`。想固定用某一版，在 `.env` 把 `GNQT_IMAGE` 改成例如 `ghcr.io/jmedzen/gnqt:sha-abc1234`（每次建置的標籤可在 GitHub 倉庫的 Packages 頁面看到）。
 
 自己從原始碼建置時，要換 notebooklm-mcp-cli 的版本：`docker compose build --build-arg NLM_VERSION=新版本號`，再 `docker compose up -d`。
 
@@ -188,14 +202,39 @@ python3 server.py --backend mock --open
 | `--backend nlm` / `--backend mock` | 真正查詢（預設）／模擬回答 |
 | `--port 8590` | 換埠號 |
 | `--timeout 180` | 每段最多等幾秒（資料來源多的筆記本可調大） |
-| `--profile 名稱` | `nlm` 有多個 Google 帳號設定檔時指定用哪一個 |
+| `--profile 名稱` | 還沒在管理頁設預設帳號時，用哪一個 `nlm` 帳號設定檔 |
+| `--library-dir 路徑` | 經文庫放哪裡（預設 `./data/library`） |
 | `--nlm-bin 路徑` | 找不到 `nlm` 時指定完整路徑（通常是 `~/.local/bin/nlm`） |
+
+## 經文庫
+
+在管理頁 `/admin` 的「經文庫」：
+
+- **上傳**：選單檔或多檔、選整個資料夾，或直接把檔案、資料夾拖進虛線框。資料夾裡的子資料夾結構會保留成經文庫的資料夾（例如 `般若部/心經.txt`）。也可以先在「放到資料夾」填一個上層資料夾。上傳時依檔名的自然順序排列（`2` 排在 `10` 前面）。
+- **接受的檔案**：`.txt`、`.md`、`.markdown`、`.text` 純文字檔，每檔最多 20 MB（`.env` 的 `GNQT_MAX_UPLOAD_MB` 可改）。其他檔案（圖片、Word、PDF）會略過並列出。
+- **編碼**：自動判斷 UTF-8（有沒有 BOM 都可以）、UTF-16，以及 Big5（含香港增補字）和 GB18030（GBK、GB2312），一律轉成 UTF-8 存放，換行統一。上傳記錄會標出哪些檔案轉過編碼。
+- **同名檔案**：同一資料夾已有同檔名時，可選「略過」（預設）、「取代內容」或「另存一份」。
+- **整理**：每篇可以編輯經名、類別（經、論、律、疏、其他，依經名自動猜，可改）、資料夾和全文；可刪除、上下移動；整個資料夾可上下移動、改名（含子資料夾）、刪除。
+- 也可以按「直接貼上新增」。
+
+**存放方式**：都在 `/data/library`（直接執行時是 `./data/library`，可用 `--library-dir` 或 `GNQT_LIBRARY_DIR` 改）：
+
+```
+/data/library/index.json        清單：每篇的經名、資料夾、類別、原檔名、原編碼、字數、時間；順序就是清單順序
+/data/library/texts/<id>.txt    每篇全文，UTF-8
+```
+
+都是純文字，可以直接備份這個資料夾。
+
+**權限**：上傳、編輯、刪除、排序都要管理密碼；讀取（主頁選經文）不用密碼，跟主頁一樣開放。想改成讀取也要密碼，把 `GNQT_PROTECT_QUERIES` 設成 `1`。
+
+**和分段的關係**：主頁第 1 步的「從經文庫選」按資料夾列出所有經文，按「載入」會把經名和全文放進下面的欄位，之後照常分段。載入的是一份複本，在主頁改動不會改到經文庫。
 
 ## 使用方式
 
 **1. 貼上經文並分段**
 
-- 可以直接貼上，也可以讀取 `.txt` 檔。
+- 可以從經文庫選，也可以直接貼上或讀取 `.txt` 檔。
 - 分段方式：
   - **按段落**（預設）：空行分段；整篇都沒有空行時，每行一段。
   - **按句子湊成固定長度**：不管換行，按句號、問號、驚嘆號、分號把句子湊成每段約 N 字。
@@ -206,6 +245,7 @@ python3 server.py --backend mock --open
 
 **2. 送到 Gemini Notebook**
 
+- 登入了兩個以上 Google 帳號時，先選帳號（預設用管理頁設定的那個）。
 - 從清單選筆記本，或直接輸入筆記本 ID（也可以用 `nlm alias set 名稱 ID` 設好的別名）。
 - **每段的提示可以修改**。可用的代換：
   `{segment}` 本段經文、`{index}` 第幾段、`{total}` 總段數、`{title}` 經名、`{prev}` 上一段經文、`{next}` 下一段經文。
@@ -221,12 +261,12 @@ python3 server.py --backend mock --open
 - 可選擇每段前是否引用原經文（以 `>` 引文呈現），以及是否移除回答裡的 `[1]`、`[2, 3]` 這類引用標記。
 - 合併後可以在框裡再修改，然後複製或下載 `.md`／`.txt`。
 
-所有內容會自動存在瀏覽器裡，重新整理或關掉再開都還在。換電腦或備份時，用右上角的「匯出專案」／「匯入專案」。
+所有內容會自動存在瀏覽器裡，重新整理或關掉再開都還在。右上角「主題」可以換配色：淡色有宣紙、青瓷、蓮暉，暗色有松煙、檀香、黛夜；第一次打開會依系統的淡色／深色模式選宣紙或松煙，之後記住你的選擇。換電腦或備份時，用右上角的「匯出專案」／「匯入專案」。
 
 ## 注意事項
 
 - notebooklm-mcp-cli 是社群做的非官方工具，用的是 Google 未公開的介面，Google 改版時可能暫時失效；遇到問題先試 `uv tool upgrade notebooklm-mcp-cli` 和 `nlm login`。
-- 直接在 Mac 上跑時，登入資訊存在這台 Mac 上（可能用鑰匙圈加密），沒辦法直接搬進 Docker；Docker 版請照上面第 3 步另外登入。
+- 直接在 Mac 上跑時，登入資訊存在這台 Mac 上（可能用鑰匙圈加密），沒辦法直接搬進 Docker；Docker 版請照上面第 3 步在管理頁登入。
 - 查詢失敗時，畫面會顯示 `nlm` 回報的原因。常見的有：登入過期（執行 `nlm login`）、用量達上限（稍後再試）、等待逾時（加大 `--timeout`）。
 
 ## 檔案
@@ -234,10 +274,13 @@ python3 server.py --backend mock --open
 ```
 server.py          本機網頁伺服器（Python 標準函式庫）
 gnqt_backends.py   查詢後端：MockBackend（模擬）與 NlmBackend（呼叫 nlm）
+gnqt_library.py    經文庫：存放、編碼轉換、排序
+gnqt_accounts.py   多個 Google 帳號（nlm 設定檔）的登入、預設與顯示名稱
 static/index.html  網頁介面
 static/app.js      介面操作
 static/core.js     分段、提示套版、合併（純函式，可單獨測試）
-static/style.css   樣式
+static/style.css   樣式（六個主題）
+static/theme.js    主題切換與記憶
 static/admin.html  管理頁（/admin，要密碼）
 static/admin.js    管理頁操作
 Dockerfile         Docker 映像檔
@@ -253,8 +296,11 @@ tests/             測試
 node tests/test_core.js                          # 分段與合併
 python3 -m unittest discover -s tests -v         # 後端與伺服器（用假的 nlm）
 npm install --prefix /tmp/uitest jsdom
-NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js   # 網頁介面端到端（模擬後端）
+NODE_PATH=/tmp/uitest/node_modules node tests/ui_e2e.js         # 網頁介面端到端（模擬後端）
+NODE_PATH=/tmp/uitest/node_modules node tests/ui_admin_e2e.js   # 管理頁：經文庫、帳號、主題
 ```
+
+GitHub Actions 每次推送也會用模擬後端替六個主題截圖（`tests/screenshots.js`），可在該次執行的 Artifacts 下載 `gnqt-theme-screenshots`。
 
 測已經在跑的伺服器（例如 Docker 模擬模式）：
 

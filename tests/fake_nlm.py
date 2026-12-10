@@ -23,6 +23,55 @@ if args[:2] == ["notebook", "list"]:
                      ensure_ascii=False, indent=2))
     sys.exit(0)
 
+state_path = os.environ.get("FAKE_NLM_STATE")
+
+
+def _profiles():
+    if state_path and os.path.exists(state_path):
+        with open(state_path, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def _save(p):
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(p, f)
+
+
+if args[:3] == ["login", "profile", "list"]:
+    profs = _profiles()
+    if not profs:
+        print("No profiles found.")
+    else:
+        print("Available profiles:")
+        for n, e in profs.items():
+            print("  {}: {}".format(n, e))
+    sys.exit(0)
+
+if args[:3] == ["login", "profile", "delete"]:
+    profs = _profiles()
+    if args[3] not in profs:
+        print("Error: Profile '{}' not found".format(args[3]))
+        sys.exit(1)
+    del profs[args[3]]
+    _save(profs)
+    print("Deleted profile: " + args[3])
+    sys.exit(0)
+
+if args[:2] == ["login", "--manual"]:
+    path = args[args.index("--file") + 1]
+    name = args[args.index("--profile") + 1]
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if "SID=" not in text:
+        print("Error: Parsed cookies don't appear to be valid for NotebookLM (got " + text[:40] + ")")
+        sys.exit(1)
+    profs = _profiles()
+    profs[name] = name + "@example.com"
+    _save(profs)
+    print("Successfully authenticated! Profile saved: " + name)
+    sys.exit(0)
+
 if args[:2] == ["login", "--check"]:
     if mode == "auth":
         print("Authentication expired")

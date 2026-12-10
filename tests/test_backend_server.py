@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import shutil
 import threading
 import time
 import unittest
@@ -15,6 +16,8 @@ sys.path.insert(0, ROOT)
 os.environ["GNQT_QUIET"] = "1"
 
 from gnqt_backends import BackendError, MockBackend, NlmBackend, _extract_json  # noqa: E402
+from urllib.parse import quote  # noqa: E402
+
 from server import make_server  # noqa: E402
 
 FAKE_NLM = os.path.join(ROOT, "tests", "fake_nlm.py")
@@ -85,6 +88,34 @@ class NlmBackendTest(unittest.TestCase):
         self.assertIn("expired", r["output"])
         self.assertFalse(NlmBackend(nlm_bin="/nonexistent/nlm").check_login()["ok"])
 
+    def test_profiles(self):
+        state = tempfile.NamedTemporaryFile(delete=False, suffix=".json").name
+        os.unlink(state)
+        os.environ["FAKE_NLM_STATE"] = state
+        try:
+            self.assertEqual(self.b.list_profiles(), [])
+            bad = self.b.add_profile("main", "hello SAPISID")
+            self.assertFalse(bad["ok"])
+            ok = self.b.add_profile("main", "curl 'https://x' -b 'SID=secretvalue123; HSID=abc'")
+            self.assertTrue(ok["ok"], ok)
+            self.assertEqual(self.b.list_profiles(), [{"name": "main", "email": "main@example.com"}])
+            self.assertTrue(self.b.delete_profile("main")["ok"])
+            self.assertFalse(self.b.delete_profile("main")["ok"])
+            # 送出 cookie 的暫存檔要刪掉
+            import glob
+            self.assertEqual(glob.glob(os.path.join(tempfile.gettempdir(), "gnqt-cookies-*")), [])
+        finally:
+            os.environ.pop("FAKE_NLM_STATE")
+            if os.path.exists(state):
+                os.unlink(state)
+
+    def test_redact(self):
+        from gnqt_backends import redact
+        out = redact("Error (got SID=abc123; __Secure-1PSID=zzz; HSID=q)")
+        self.assertNotIn("abc123", out)
+        self.assertNotIn("zzz", out)
+        self.assertIn("SID=***", out)
+
     def test_extract_json(self):
         self.assertEqual(_extract_json('note\n{"a": 1}\n'), {"a": 1})
         self.assertEqual(_extract_json('[1, 2]'), [1, 2])
@@ -99,7 +130,9 @@ class _ServerBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.srv = make_server(MockBackend(delay=0), "127.0.0.1", 0, **cls.server_kwargs)
+        cls.tmpdir = tempfile.mkdtemp()
+        cls.libdir = os.path.join(cls.tmpdir, "library")
+        cls.srv = make_server(MockBackend(delay=0), "127.0.0.1", 0, library_dir=cls.libdir, **cls.server_kwargs)
         cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -107,9 +140,10 @@ class _ServerBase(unittest.TestCase):
     def tearDownClass(cls):
         cls.srv.shutdown()
         cls.srv.server_close()
+        shutil.rmtree(cls.tmpdir, ignore_errors=True)
 
-    def req(self, path, body=None, headers=None, pw=None):
-        data = None if body is None else json.dumps(body).encode("utf-8")
+    def req(self, path, body=None, headers=None, pw=None, raw=None):
+        data = raw if raw is not None else (None if body is None else json.dumps(body).encode("utf-8"))
         h = {"Content-Type": "application/json"}
         if pw is not None:
             h["Authorization"] = _basic(pw)
@@ -208,6 +242,101 @@ class ServerTest(_ServerBase):
 
     def test_healthz_open(self):
         self.assertEqual(self.req("/healthz")[0], 200)
+
+
+class LibraryServerTest(_ServerBase):
+    server_kwargs = {"password": "蓮花-secret"}
+    PW = "蓮花-secret"
+
+    def upload(self, path, data, folder="", conflict="skip", pw=PW):
+        q = "/api/admin/library/upload?path=%s&folder=%s&on_conflict=%s" % (quote(path), quote(folder), conflict)
+        return self.req(q, raw=data, headers={"Content-Type": "application/octet-stream"}, pw=pw)
+
+    def test_flow(self):
+        self.assertEqual(self.req("/api/library")[0], 200)
+        # 寫入要密碼
+        self.assertEqual(self.upload("心經.txt", "x".encode(), pw=None)[0], 401)
+        self.assertEqual(self.req("/api/admin/library/delete", {"id": "abc"})[0], 401)
+        status, raw, _ = self.upload("般若部/心經.txt", "觀自在菩薩".encode("big5"), folder="大正藏")
+        self.assertEqual(status, 200, raw)
+        res = json.loads(raw)
+        self.assertEqual((res["status"], res["item"]["folder"], res["item"]["encoding"]),
+                         ("added", "大正藏/般若部", "big5"))
+        hid = res["item"]["id"]
+        self.assertEqual(json.loads(self.upload("般若部/心經.txt", b"x", folder="大正藏")[1])["status"], "skipped")
+        self.assertEqual(self.upload("圖.png", b"x")[0], 400)
+        status, raw, _ = self.req("/api/admin/library/create", {"title": "金剛經", "folder": "", "text": "如是我聞"},
+                                  pw=self.PW)
+        kid = json.loads(raw)["item"]["id"]
+        # 讀取不用密碼
+        d = json.loads(self.req("/api/library/" + hid)[1])
+        self.assertEqual(d["text"], "觀自在菩薩\n")
+        self.assertEqual(self.req("/api/library/nope-nope")[0], 404)
+        ids = [i["id"] for i in json.loads(self.req("/api/library")[1])["items"]]
+        self.assertEqual(ids, [hid, kid])
+        self.assertEqual(self.req("/api/admin/library/order", {"ids": [kid, hid]}, pw=self.PW)[0], 200)
+        self.assertEqual([i["id"] for i in json.loads(self.req("/api/library")[1])["items"]], [kid, hid])
+        self.assertEqual(self.req("/api/admin/library/order", {"ids": [kid]}, pw=self.PW)[0], 409)
+        status, raw, _ = self.req("/api/admin/library/update", {"id": hid, "title": "心經（玄奘譯）", "text": "新"},
+                                  pw=self.PW)
+        self.assertEqual(json.loads(raw)["item"]["title"], "心經（玄奘譯）")
+        self.assertEqual(self.req("/api/admin/library/rename-folder", {"from": "大正藏", "to": "經藏"},
+                                  pw=self.PW)[0], 200)
+        self.assertEqual(json.loads(self.req("/api/library/" + hid)[1])["folder"], "經藏/般若部")
+        self.assertEqual(self.req("/api/admin/library/delete", {"id": kid}, pw=self.PW)[0], 200)
+        self.assertEqual(json.loads(self.req("/api/admin/library/delete-folder", {"folder": "經藏"},
+                                             pw=self.PW)[1])["deleted"], 1)
+        self.assertEqual(json.loads(self.req("/api/library")[1])["items"], [])
+        # 跨站送來的寫入要擋
+        self.assertEqual(self.req("/api/admin/library/create", {"title": "x", "text": "y"}, pw=self.PW,
+                                  headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+
+
+class AccountsServerTest(_ServerBase):
+    server_kwargs = {"password": "蓮花-secret"}
+    PW = "蓮花-secret"
+    COOKIES = "curl 'https://notebooklm.google.com/' -b 'SID=s1; HSID=h1; SSID=x'"
+
+    def test_accounts(self):
+        self.assertEqual(json.loads(self.req("/api/accounts")[1])["accounts"], [])
+        self.assertEqual(self.req("/api/admin/accounts")[0], 401)
+        self.assertEqual(self.req("/api/admin/accounts/add", {"name": "main", "cookies": self.COOKIES})[0], 401)
+        st, raw, _ = self.req("/api/admin/accounts/add", {"name": "bad name", "cookies": self.COOKIES}, pw=self.PW)
+        self.assertEqual(st, 400)
+        st, raw, _ = self.req("/api/admin/accounts/add", {"name": "main", "cookies": "nothing"}, pw=self.PW)
+        self.assertEqual(st, 400)
+        self.assertIn("output", json.loads(raw))
+        st, raw, _ = self.req("/api/admin/accounts/add", {"name": "main", "label": "精舍", "cookies": self.COOKIES},
+                              pw=self.PW)
+        self.assertEqual(st, 200, raw)
+        self.assertNotIn("s1", raw.decode())
+        self.req("/api/admin/accounts/add", {"name": "second", "cookies": self.COOKIES}, pw=self.PW)
+        pub = json.loads(self.req("/api/accounts")[1])["accounts"]
+        self.assertEqual(pub, [{"name": "main", "label": "精舍", "active": True},
+                               {"name": "second", "label": "second", "active": False}])
+        self.assertNotIn("email", pub[0])
+        adm = json.loads(self.req("/api/admin/accounts", pw=self.PW)[1])["accounts"]
+        self.assertEqual(adm[0]["email"], "mock-main@example.com")
+        self.assertEqual(self.req("/api/admin/accounts/activate", {"name": "second"}, pw=self.PW)[0], 200)
+        self.assertEqual(self.req("/api/admin/accounts/activate", {"name": "nope"}, pw=self.PW)[0], 400)
+        self.assertTrue(json.loads(self.req("/api/accounts")[1])["accounts"][1]["active"])
+        # 查詢指定帳號
+        nbs = json.loads(self.req("/api/notebooks?account=main")[1])["notebooks"]
+        self.assertIn("（main）", nbs[0]["title"])
+        self.assertEqual(self.req("/api/notebooks?account=ghost")[0], 400)
+        self.assertEqual(self.req("/api/query", {"notebook_id": "n", "prompt": "p", "account": "ghost"})[0], 400)
+        self.assertEqual(self.query({"notebook_id": "n", "prompt": "p", "account": "main"})["status"], "done")
+        jobs = json.loads(self.req("/api/admin/jobs", pw=self.PW)[1])["jobs"]
+        self.assertEqual(jobs[0]["account"], "main")
+        st, raw, _ = self.req("/api/admin/check-login", {"account": "main"}, pw=self.PW)
+        self.assertEqual(json.loads(raw)["account"], "main")
+        self.assertEqual(self.req("/api/admin/accounts/label", {"name": "main", "label": ""}, pw=self.PW)[0], 200)
+        self.assertEqual(self.req("/api/admin/accounts/remove", {"name": "second"}, pw=self.PW)[0], 200)
+        pub = json.loads(self.req("/api/accounts")[1])["accounts"]
+        self.assertEqual(pub, [{"name": "main", "label": "main", "active": True}])
+        # 設定存在經文庫旁邊
+        with open(os.path.join(os.path.dirname(self.libdir), "accounts.json"), encoding="utf-8") as f:
+            self.assertNotIn("SID", f.read())
 
 
 class NoAdminPasswordTest(_ServerBase):

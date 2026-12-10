@@ -37,6 +37,39 @@ jobs:
         run: |
           node tests/test_core.js
           python -m unittest discover -s tests -v
+      - name: 網頁介面測試
+        env:
+          GNQT_QUIET: "1"
+          NODE_PATH: /tmp/uitest/node_modules
+        run: |
+          npm install --no-save --prefix /tmp/uitest jsdom
+          node tests/ui_e2e.js
+          node tests/ui_admin_e2e.js
+
+  # 六個主題的畫面截圖（模擬後端），可在這次 Actions 執行的「Artifacts」下載。
+  screenshots:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 安裝 Chromium 與中文字型
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          npm install --no-save --prefix /tmp/pw playwright@1
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
+      - name: 截圖
+        env:
+          NODE_PATH: /tmp/pw/node_modules
+        run: node tests/screenshots.js screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gnqt-theme-screenshots
+          path: screenshots/
+          retention-days: 14
 
   image:
     needs: test
@@ -91,5 +124,10 @@ jobs:
           curl -fsS http://127.0.0.1:8590/api/config
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8590/admin)" = "401"
           curl -fsS -u x:smoke http://127.0.0.1:8590/admin > /dev/null
+          curl -fsS http://127.0.0.1:8590/theme.js > /dev/null
+          curl -fsS -u x:smoke -H 'Content-Type: application/octet-stream' --data-binary '如是我聞' \
+            'http://127.0.0.1:8590/api/admin/library/upload?path=smoke.txt'
+          curl -fsS http://127.0.0.1:8590/api/library | grep -q smoke
+          curl -fsS -u x:smoke http://127.0.0.1:8590/api/admin/accounts
           docker exec gnqt-smoke nlm --help > /dev/null
           docker rm -f gnqt-smoke

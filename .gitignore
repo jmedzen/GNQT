@@ -5,3 +5,4 @@ node_modules/
 *.gnqt.json
 .env
 cookies*.txt
+data/

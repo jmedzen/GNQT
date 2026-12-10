@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -40,10 +42,10 @@ class Backend:
     def info(self) -> Dict[str, Any]:
         return {"backend": self.name}
 
-    def list_notebooks(self) -> List[Dict[str, Any]]:
+    def list_notebooks(self, profile: Optional[str] = None) -> List[Dict[str, Any]]:
         raise NotImplementedError
 
-    def check_login(self) -> Dict[str, Any]:
+    def check_login(self, profile: Optional[str] = None) -> Dict[str, Any]:
         """回傳 {"ok": bool, "output": str}，說明 Google 登入是否有效。"""
         raise NotImplementedError
 
@@ -53,9 +55,30 @@ class Backend:
         prompt: str,
         conversation_id: Optional[str] = None,
         new_conversation: bool = True,
+        profile: Optional[str] = None,
     ) -> Dict[str, Any]:
         """回傳 {"answer": str, "conversation_id": str | None}。"""
         raise NotImplementedError
+
+    # 帳號（nlm 的 profile）。每個帳號是一組 Google 登入。
+    def list_profiles(self) -> List[Dict[str, Any]]:
+        """回傳 [{"name": str, "email": str}]。"""
+        raise NotImplementedError
+
+    def add_profile(self, name: str, cookie_text: str) -> Dict[str, Any]:
+        """用瀏覽器匯出的 cookies 登入；回傳 {"ok": bool, "output": str}。"""
+        raise NotImplementedError
+
+    def delete_profile(self, name: str) -> Dict[str, Any]:
+        raise NotImplementedError
+
+
+_COOKIE_RE = re.compile(r"((?:__Secure-|__Host-)?[A-Za-z0-9_-]*(?:SID|PSID|TS|CC)[A-Za-z0-9_-]*)=([^;\s'\"]+)")
+
+
+def redact(text: str) -> str:
+    """把輸出裡任何看起來像 cookie 值的東西遮掉，避免顯示或記錄到登入資料。"""
+    return _COOKIE_RE.sub(lambda m: m.group(1) + "=***", text or "")
 
 
 # ---------------------------------------------------------------- 模擬後端
@@ -80,17 +103,40 @@ class MockBackend(Backend):
         self.delay = delay
         self._lock = threading.Lock()
         self._conversations: Dict[str, int] = {}
+        self._profiles: Dict[str, str] = {}
 
     def info(self) -> Dict[str, Any]:
         return {"backend": self.name, "delay": self.delay}
 
-    def list_notebooks(self) -> List[Dict[str, Any]]:
+    def list_notebooks(self, profile=None) -> List[Dict[str, Any]]:
+        if profile:
+            return [dict(nb, title=nb["title"] + "（" + profile + "）") for nb in self.NOTEBOOKS]
         return list(self.NOTEBOOKS)
 
-    def check_login(self) -> Dict[str, Any]:
+    def check_login(self, profile=None) -> Dict[str, Any]:
+        if profile and profile not in self._profiles:
+            return {"ok": False, "output": "（模擬）找不到帳號 " + profile}
         return {"ok": True, "output": "（模擬模式）不需要登入 Google。"}
 
-    def query(self, notebook_id, prompt, conversation_id=None, new_conversation=True):
+    def list_profiles(self):
+        with self._lock:
+            return [{"name": n, "email": e} for n, e in sorted(self._profiles.items())]
+
+    def add_profile(self, name, cookie_text):
+        found = sum(1 for k in ("SID=", "HSID=", "SSID=", "APISID=", "SAPISID=") if k in cookie_text)
+        if found < 2:
+            return {"ok": False, "output": "（模擬）貼上的內容裡找不到 Google 登入 cookies。"}
+        with self._lock:
+            self._profiles[name] = "mock-" + name + "@example.com"
+        return {"ok": True, "output": "（模擬）已登入帳號 " + name}
+
+    def delete_profile(self, name):
+        with self._lock:
+            if self._profiles.pop(name, None) is None:
+                return {"ok": False, "output": "（模擬）找不到帳號 " + name}
+        return {"ok": True, "output": "（模擬）已刪除帳號 " + name}
+
+    def query(self, notebook_id, prompt, conversation_id=None, new_conversation=True, profile=None):
         if not notebook_id:
             raise BackendError("沒有指定筆記本。", "請先選擇或輸入筆記本 ID。")
         if not prompt.strip():
@@ -171,18 +217,36 @@ class NlmBackend(Backend):
             "timeout": self.timeout,
         }
 
-    def _run(self, args: List[str], timeout: float) -> Any:
+    def _env(self) -> Dict[str, str]:
+        env = dict(os.environ)
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        env["NO_COLOR"] = "1"
+        env["COLUMNS"] = "200"
+        return env
+
+    def _plain(self, args: List[str], timeout: float = 90) -> Dict[str, Any]:
+        """執行不輸出 JSON 的 nlm 指令（登入相關），回傳 {"ok", "output"}，輸出已遮蔽 cookie。"""
+        if not self.nlm_bin:
+            return {"ok": False, "output": "找不到 nlm 指令。"}
+        try:
+            proc = subprocess.run([self.nlm_bin] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=timeout, env=self._env())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "output": "無法執行 nlm：" + str(e)}
+        out = redact(proc.stdout.decode("utf-8", "replace").strip())
+        return {"ok": proc.returncode == 0, "output": out[-2000:]}
+
+    def _run(self, args: List[str], timeout: float, profile: Optional[str] = None) -> Any:
         if not self.nlm_bin:
             raise BackendError(
                 "找不到 nlm 指令。",
                 "請先執行 `uv tool install notebooklm-mcp-cli`，或用 NLM_BIN 指定 nlm 的路徑。",
             )
         cmd = [self.nlm_bin] + args
-        if self.profile:
-            cmd += ["--profile", self.profile]
-        env = dict(os.environ)
-        env.setdefault("PYTHONIOENCODING", "utf-8")
-        env["NO_COLOR"] = "1"
+        profile = profile or self.profile
+        if profile:
+            cmd += ["--profile", profile]
+        env = self._env()
         try:
             proc = subprocess.run(
                 cmd,
@@ -224,8 +288,8 @@ class NlmBackend(Backend):
             raise BackendError("nlm 執行失敗（結束碼 {}）。".format(proc.returncode), err.strip()[-500:] or None)
         return data
 
-    def list_notebooks(self) -> List[Dict[str, Any]]:
-        data = self._run(["notebook", "list", "--json"], timeout=90)
+    def list_notebooks(self, profile=None) -> List[Dict[str, Any]]:
+        data = self._run(["notebook", "list", "--json"], timeout=90, profile=profile)
         if isinstance(data, dict):
             data = data.get("notebooks") or data.get("items") or []
         result = []
@@ -240,22 +304,37 @@ class NlmBackend(Backend):
                 )
         return result
 
-    def check_login(self) -> Dict[str, Any]:
-        if not self.nlm_bin:
-            return {"ok": False, "output": "找不到 nlm 指令。"}
-        cmd = [self.nlm_bin, "login", "--check"]
-        if self.profile:
-            cmd += ["--profile", self.profile]
-        env = dict(os.environ)
-        env["NO_COLOR"] = "1"
-        env.setdefault("PYTHONIOENCODING", "utf-8")
+    def check_login(self, profile=None) -> Dict[str, Any]:
+        args = ["login", "--check"]
+        profile = profile or self.profile
+        if profile:
+            args += ["--profile", profile]
+        return self._plain(args)
+
+    def list_profiles(self) -> List[Dict[str, Any]]:
+        res = self._plain(["login", "profile", "list"])
+        out = []
+        for line in res["output"].splitlines():
+            m = re.match(r"^\s+([A-Za-z0-9][A-Za-z0-9_.-]*):\s*(.*)$", line)
+            if m:
+                out.append({"name": m.group(1), "email": m.group(2).strip()})
+        return out
+
+    def add_profile(self, name: str, cookie_text: str) -> Dict[str, Any]:
+        fd, path = tempfile.mkstemp(prefix="gnqt-cookies-", suffix=".txt")
         try:
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, timeout=90, env=env)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            return {"ok": False, "output": "無法執行 nlm login --check：" + str(e)}
-        out = proc.stdout.decode("utf-8", "replace").strip()
-        return {"ok": proc.returncode == 0, "output": out[-2000:]}
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(cookie_text)
+            os.chmod(path, 0o600)
+            return self._plain(["login", "--manual", "--file", path, "--profile", name], timeout=120)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def delete_profile(self, name: str) -> Dict[str, Any]:
+        return self._plain(["login", "profile", "delete", name, "--confirm"])
 
     def build_query_args(self, notebook_id, prompt, conversation_id=None, new_conversation=True):
         args = ["notebook", "query", notebook_id, prompt, "--json", "--timeout", str(int(self.timeout))]
@@ -265,13 +344,13 @@ class NlmBackend(Backend):
             args += ["--new-conversation"]
         return args
 
-    def query(self, notebook_id, prompt, conversation_id=None, new_conversation=True):
+    def query(self, notebook_id, prompt, conversation_id=None, new_conversation=True, profile=None):
         if not notebook_id:
             raise BackendError("沒有指定筆記本。", "請先選擇或輸入筆記本 ID。")
         if not prompt.strip():
             raise BackendError("提示是空的。")
         args = self.build_query_args(notebook_id, prompt, conversation_id, new_conversation)
-        data = self._run(args, timeout=self.timeout + 30)
+        data = self._run(args, timeout=self.timeout + 30, profile=profile)
         if not isinstance(data, dict) or not isinstance(data.get("answer"), str):
             raise BackendError("nlm 的回傳結果裡沒有回答。")
         return {"answer": data["answer"], "conversation_id": data.get("conversation_id")}

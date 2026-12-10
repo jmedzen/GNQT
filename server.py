@@ -11,6 +11,9 @@
   GNQT_PROTECT_QUERIES  設 1 時，主頁和查詢也要密碼（預設 0：主頁不問密碼）。
   GNQT_ALLOWED_ORIGINS  額外允許的網址來源，逗號分隔，例如 https://gnqt.example.com
   GNQT_MAX_JOBS         同時查詢 Gemini Notebook 的上限（預設 2），其餘排隊。
+  GNQT_LIBRARY_DIR      經文庫存放位置（預設 ./data/library；Docker 裡是 /data/library）。
+
+經文庫：任何人都能瀏覽、載入經文；上傳、編輯、刪除、排序要管理密碼。
 
 查詢採「送出工作、再輪詢結果」的方式，單一請求不會超過幾秒，
 所以放在 Cloudflare Tunnel 等有 100 秒逾時的代理後面也不會斷。
@@ -35,9 +38,11 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from gnqt_backends import Backend, BackendError, make_backend
+from gnqt_accounts import AccountError, Accounts
+from gnqt_library import TYPES as LIBRARY_TYPES, Library, LibraryError
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 PUBLIC_FILES = {
@@ -46,6 +51,7 @@ PUBLIC_FILES = {
     "/app.js": "app.js",
     "/core.js": "core.js",
     "/style.css": "style.css",
+    "/theme.js": "theme.js",
 }
 ADMIN_FILES = {
     "/admin": "admin.html",
@@ -53,6 +59,9 @@ ADMIN_FILES = {
     "/admin.js": "admin.js",
 }
 MAX_BODY = 2 * 1024 * 1024
+MAX_UPLOAD = int(float(os.environ.get("GNQT_MAX_UPLOAD_MB", "20")) * 1024 * 1024)
+DEFAULT_LIBRARY = os.environ.get("GNQT_LIBRARY_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "data", "library")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
@@ -76,7 +85,7 @@ class JobManager:
         self.ttl = ttl
 
     def submit(self, notebook_id: str, prompt: str, conversation_id: Optional[str],
-               new_conversation: bool, client: str) -> Dict[str, Any]:
+               new_conversation: bool, client: str, account: Optional[str] = None) -> Dict[str, Any]:
         job_id = secrets.token_urlsafe(12)
         job = {
             "id": job_id,
@@ -85,6 +94,7 @@ class JobManager:
             "finished_at": None,
             "client": client,
             "notebook_id": notebook_id,
+            "account": account,
             "prompt_chars": len(prompt),
             "answer": None,
             "conversation_id": None,
@@ -102,7 +112,8 @@ class JobManager:
         with self.sem:
             job["status"] = "running"
             try:
-                res = self.backend.query(job["notebook_id"], prompt, conversation_id, new_conversation)
+                res = self.backend.query(job["notebook_id"], prompt, conversation_id, new_conversation,
+                                         profile=job["account"])
                 job["answer"] = res.get("answer")
                 job["conversation_id"] = res.get("conversation_id")
                 job["status"] = "done"
@@ -134,7 +145,7 @@ class JobManager:
         out = []
         for j in reversed(items):
             out.append({k: j[k] for k in ("id", "status", "created_at", "finished_at", "client",
-                                          "notebook_id", "prompt_chars", "error")})
+                                          "notebook_id", "account", "prompt_chars", "error")})
         return out
 
     def counts(self) -> Dict[str, int]:
@@ -153,6 +164,8 @@ def public_job(job: Dict[str, Any]) -> Dict[str, Any]:
 class Handler(BaseHTTPRequestHandler):
     backend: Backend = None  # type: ignore[assignment]
     jobs: JobManager = None  # type: ignore[assignment]
+    library: Library = None  # type: ignore[assignment]
+    accounts: Accounts = None  # type: ignore[assignment]
     password: str = ""
     protect_queries: bool = False
     allowed_origins: tuple = ()
@@ -192,12 +205,18 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self._send_bytes(body, "application/json; charset=utf-8", status, {"Cache-Control": "no-store"})
 
-    def _read_json(self) -> Any:
+    def _read_raw(self, limit: int) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
-        if length < 0 or length > MAX_BODY:
+        if length < 0 or length > limit:
             raise ValueError("bad body length")
-        raw = self.rfile.read(length) if length else b"{}"
-        return json.loads(raw.decode("utf-8") or "{}")
+        return self.rfile.read(length) if length else b""
+
+    def _read_json(self) -> Any:
+        raw = self._read_raw(MAX_BODY) or b"{}"
+        data = json.loads(raw.decode("utf-8") or "{}")
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        return data
 
     def _same_origin(self) -> bool:
         """擋掉別的網站透過訪客瀏覽器對這裡發出的請求（CSRF）。
@@ -284,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(self._admin_status())
             if path == "/api/admin/jobs":
                 return self._send_json({"jobs": self.jobs.recent()})
+            if path == "/api/admin/accounts":
+                return self._send_json({"accounts": self.accounts.admin_list(),
+                                        "backend": self.backend.name})
             return self._send_json({"error": "not found"}, 404)
 
         if not self._require_query_access():
@@ -296,11 +318,27 @@ class Handler(BaseHTTPRequestHandler):
             info.pop("profile", None)
             info["admin_enabled"] = bool(self.password)
             return self._send_json(info)
+        if path == "/api/accounts":
+            return self._send_json({"accounts": self.accounts.public_list()})
         if path == "/api/notebooks":
             try:
-                return self._send_json({"notebooks": self.backend.list_notebooks()})
+                q = parse_qs(urlsplit(self.path).query)
+                profile = self.accounts.resolve((q.get("account") or [""])[0])
+                return self._send_json({"notebooks": self.backend.list_notebooks(profile=profile)})
+            except AccountError as e:
+                return self._send_json({"error": e.message}, e.status)
             except BackendError as e:
                 return self._send_json(e.to_dict(), 502)
+        if path == "/api/library":
+            try:
+                return self._send_json({"items": self.library.list(), "types": list(LIBRARY_TYPES)})
+            except LibraryError as e:
+                return self._send_json({"error": e.message}, e.status)
+        if path.startswith("/api/library/"):
+            try:
+                return self._send_json(self.library.get(path[len("/api/library/"):]))
+            except LibraryError as e:
+                return self._send_json({"error": e.message}, e.status)
         if path.startswith("/api/jobs/"):
             job = self.jobs.get(path[len("/api/jobs/"):])
             if not job:
@@ -316,7 +354,20 @@ class Handler(BaseHTTPRequestHandler):
             if not self._same_origin():
                 return self._send_json({"error": "forbidden（來源網址不符）"}, 403)
             if path == "/api/admin/check-login":
-                return self._send_json(self.backend.check_login())
+                try:
+                    body = self._read_json()
+                    profile = self.accounts.resolve(str(body.get("account") or ""))
+                except (ValueError, UnicodeDecodeError):
+                    return self._send_json({"error": "請求格式錯誤"}, 400)
+                except AccountError as e:
+                    return self._send_json({"error": e.message}, e.status)
+                res = dict(self.backend.check_login(profile=profile))
+                res["account"] = profile
+                return self._send_json(res)
+            if path.startswith("/api/admin/accounts/"):
+                return self._accounts_write(path[len("/api/admin/accounts/"):])
+            if path.startswith("/api/admin/library/"):
+                return self._library_write(path[len("/api/admin/library/"):])
             return self._send_json({"error": "not found"}, 404)
 
         if not self._require_query_access():
@@ -334,14 +385,88 @@ class Handler(BaseHTTPRequestHandler):
             prompt = str(body.get("prompt") or "")
             conversation_id = body.get("conversation_id") or None
             new_conversation = bool(body.get("new_conversation", True))
+            account = self.accounts.resolve(str(body.get("account") or ""))
+        except AccountError as e:
+            return self._send_json({"error": e.message}, e.status)
         except (ValueError, AttributeError):
             return self._send_json({"error": "請求格式錯誤"}, 400)
         if not notebook_id:
             return self._send_json({"error": "沒有指定筆記本。", "hint": "請先選擇或輸入筆記本 ID。"}, 400)
         if not prompt.strip():
             return self._send_json({"error": "提示是空的。"}, 400)
-        job = self.jobs.submit(notebook_id, prompt, conversation_id, new_conversation, self.client_label())
+        job = self.jobs.submit(notebook_id, prompt, conversation_id, new_conversation, self.client_label(), account)
         self._send_json(public_job(job), 202)
+
+    def _library_write(self, action: str) -> None:
+        lib = self.library
+        try:
+            if action == "upload":
+                q = parse_qs(urlsplit(self.path).query)
+                arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
+                try:
+                    raw = self._read_raw(MAX_UPLOAD)
+                except ValueError:
+                    return self._send_json({"error": "檔案太大（上限 {} MB）。".format(MAX_UPLOAD // 1048576)}, 413)
+                conflict = arg("on_conflict", "skip")
+                if conflict not in ("skip", "replace", "keep"):
+                    conflict = "skip"
+                return self._send_json(lib.add(arg("path"), raw, arg("folder"), conflict))
+            try:
+                body = self._read_json()
+            except (ValueError, UnicodeDecodeError):
+                return self._send_json({"error": "請求格式錯誤"}, 400)
+            if action == "create":
+                item = lib.create(str(body.get("title") or ""), str(body.get("folder") or ""),
+                                  str(body.get("text") or ""), str(body.get("type") or ""))
+                return self._send_json({"item": item})
+            if action == "update":
+                changes = {k: body[k] for k in ("title", "folder", "type", "text") if k in body}
+                return self._send_json({"item": lib.update(str(body.get("id") or ""), changes)})
+            if action == "delete":
+                lib.delete(str(body.get("id") or ""))
+                return self._send_json({"ok": True})
+            if action == "delete-folder":
+                return self._send_json({"deleted": lib.delete_folder(str(body.get("folder") or ""))})
+            if action == "rename-folder":
+                return self._send_json({"moved": lib.rename_folder(str(body.get("from") or ""),
+                                                                   str(body.get("to") or ""))})
+            if action == "order":
+                ids = body.get("ids")
+                if not isinstance(ids, list):
+                    return self._send_json({"error": "請求格式錯誤"}, 400)
+                lib.reorder([str(i) for i in ids])
+                return self._send_json({"ok": True})
+        except LibraryError as e:
+            return self._send_json({"error": e.message}, e.status)
+        except OSError as e:
+            return self._send_json({"error": "寫入經文庫失敗：" + str(e)}, 500)
+        return self._send_json({"error": "not found"}, 404)
+
+    def _accounts_write(self, action: str) -> None:
+        acc = self.accounts
+        try:
+            body = self._read_json()
+        except (ValueError, UnicodeDecodeError):
+            return self._send_json({"error": "請求格式錯誤"}, 400)
+        name = str(body.get("name") or "").strip()
+        try:
+            if action == "add":
+                res = acc.add(name, str(body.get("cookies") or ""), str(body.get("label") or ""))
+                return self._send_json({"ok": True, "output": res.get("output", "")})
+            if action == "remove":
+                res = acc.remove(name)
+                return self._send_json({"ok": True, "output": res.get("output", "")})
+            if action == "activate":
+                acc.set_active(name)
+                return self._send_json({"ok": True})
+            if action == "label":
+                acc.set_label(name, str(body.get("label") or ""))
+                return self._send_json({"ok": True})
+        except AccountError as e:
+            return self._send_json({"error": e.message, "output": e.output}, e.status)
+        except OSError as e:
+            return self._send_json({"error": "寫入設定失敗：" + str(e)}, 500)
+        return self._send_json({"error": "not found"}, 404)
 
     def _admin_status(self) -> Dict[str, Any]:
         return {
@@ -349,6 +474,10 @@ class Handler(BaseHTTPRequestHandler):
             "protect_queries": self.protect_queries,
             "allowed_origins": list(self.allowed_origins),
             "max_concurrent_jobs": self.jobs.max_concurrent,
+            "library_dir": self.library.root,
+            "library_error": self.library.error,
+            "library_count": len(self.library.items),
+            "active_account": self.accounts.active(),
             "jobs": self.jobs.counts(),
             "request_headers": {
                 "host": self.headers.get("Host"),
@@ -366,10 +495,15 @@ def make_server(
     protect_queries: bool = False,
     allowed_origins=(),
     max_jobs: int = 2,
+    library_dir: Optional[str] = None,
+    default_profile: Optional[str] = None,
 ) -> ThreadingHTTPServer:
     attrs = {
         "backend": backend,
         "jobs": JobManager(backend, max_jobs),
+        "library": Library(library_dir or DEFAULT_LIBRARY),
+        "accounts": Accounts(backend, os.path.join(os.path.dirname(os.path.abspath(library_dir or DEFAULT_LIBRARY)),
+                                                   "accounts.json"), default_profile),
         "password": password or "",
         "protect_queries": bool(protect_queries),
         "allowed_origins": tuple(o.strip().rstrip("/") for o in allowed_origins if o and o.strip()),
@@ -395,6 +529,7 @@ def main(argv=None) -> int:
                    help="額外允許的來源網址，逗號分隔")
     p.add_argument("--max-jobs", type=int, default=int(os.environ.get("GNQT_MAX_JOBS", "2")),
                    help="同時查詢的上限（預設 2）")
+    p.add_argument("--library-dir", default=DEFAULT_LIBRARY, help="經文庫存放位置")
     p.add_argument("--profile", default=os.environ.get("NLM_PROFILE"), help="nlm 的帳號設定檔名稱")
     p.add_argument("--nlm-bin", default=None, help="nlm 指令的完整路徑")
     p.add_argument("--timeout", type=float, default=180.0, help="每段查詢最多等幾秒（預設 180）")
@@ -415,7 +550,10 @@ def main(argv=None) -> int:
         mock_delay=args.mock_delay,
     )
     origins = [o for o in args.allowed_origins.split(",") if o.strip()]
-    srv = make_server(backend, args.host, args.port, args.password, args.protect_queries, origins, args.max_jobs)
+    srv = make_server(backend, args.host, args.port, args.password, args.protect_queries, origins, args.max_jobs,
+                      args.library_dir, args.profile or None)
+    if srv.RequestHandlerClass.library.error:
+        print("警告：" + srv.RequestHandlerClass.library.error, flush=True)
     url = "http://{}:{}".format("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host, args.port)
     print("GNQT 已啟動：{}（後端：{}）".format(url, backend.name), flush=True)
     if args.protect_queries:

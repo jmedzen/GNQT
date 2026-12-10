@@ -3,22 +3,98 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GNQT 管理</title>
+  <title>GNQT 管理與經文庫</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/theme.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <h1>GNQT 管理</h1>
+    <h1>GNQT 管理與經文庫</h1>
     <div class="spacer"></div>
+    <label class="themewrap" title="主題">主題<select class="themepick" aria-label="主題"></select></label>
     <a class="ghost button" href="/">回主頁</a>
   </header>
   <main>
-    <section class="panel">
-      <h2>Google 登入狀態</h2>
-      <p class="muted">檢查伺服器上的 nlm 是否還登入著 Google（NotebookLM）。</p>
-      <button id="checkLogin" type="button" class="primary">檢查登入</button>
-      <pre id="loginResult" class="note" hidden></pre>
+    <section class="panel" id="libraryPanel">
+      <h2>經文庫</h2>
+      <p class="muted">上傳的經論會存在伺服器上，依資料夾整理。主頁第 1 步可以直接選來分段。接受 .txt、.md 純文字檔；UTF-8、Big5、GB 編碼都會自動轉成 UTF-8。</p>
+
+      <div class="row options">
+        <label class="grow">放到資料夾（選填，可用 / 分層）
+          <input id="uploadFolder" type="text" list="folderList" placeholder="例如：般若部">
+          <datalist id="folderList"></datalist>
+        </label>
+        <label>遇到同資料夾同檔名
+          <select id="onConflict">
+            <option value="skip">略過不上傳</option>
+            <option value="replace">用新檔取代內容</option>
+            <option value="keep">兩篇都保留</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="button primary">上傳檔案<input id="uploadFiles" type="file" multiple accept=".txt,.md,.markdown,.text,text/plain" hidden></label>
+        <label class="button">上傳整個資料夾<input id="uploadDir" type="file" webkitdirectory directory multiple hidden></label>
+        <button id="newText" type="button">直接貼上新增</button>
+      </div>
+      <div id="dropZone" class="dropzone">也可以把檔案或資料夾拖到這裡</div>
+      <div id="uploadLog" class="uploadlog" hidden></div>
+
+      <div id="editor" class="editor" hidden>
+        <h3 id="editorHeading">編輯經文</h3>
+        <div class="row options">
+          <label class="grow">經名<input id="edTitle" type="text"></label>
+          <label class="grow">資料夾<input id="edFolder" type="text" list="folderList"></label>
+          <label>類別<select id="edType"></select></label>
+        </div>
+        <label>內容<textarea id="edText" rows="14"></textarea></label>
+        <div class="row">
+          <button id="edSave" type="button" class="primary">儲存</button>
+          <button id="edCancel" type="button">取消</button>
+          <span id="edNote" class="muted small"></span>
+        </div>
+      </div>
+
+      <div class="row">
+        <strong id="libCount" class="grow">讀取中…</strong>
+        <button id="refreshLib" type="button" class="ghost">重新整理</button>
+      </div>
+      <div id="libTree" class="libtree"></div>
     </section>
+
+    <section class="panel" id="accountsPanel">
+      <h2>Google 帳號</h2>
+      <p class="muted">查詢 Gemini Notebook 時用的 Google 帳號。可以登入多個，選一個當預設；主頁也能逐次切換帳號（主頁只顯示帳號的顯示名稱，不顯示 Email）。</p>
+      <div id="accountList" class="accountlist">讀取中…</div>
+      <pre id="loginResult" class="note" hidden></pre>
+
+      <h3>登入新帳號</h3>
+      <details class="howto" open>
+        <summary>在 Mac 上取得登入資料（約一分鐘）</summary>
+        <p>Google 不允許在別的網站裡直接登入，所以要在你自己的瀏覽器登入 Gemini Notebook，再把登入資料複製過來。</p>
+        <p><strong>Chrome：</strong></p>
+        <ol>
+          <li>打開 notebooklm.google.com，用要加入的 Google 帳號登入，確認看得到筆記本。</li>
+          <li>按 <kbd>⌥</kbd><kbd>⌘</kbd><kbd>I</kbd> 打開開發者工具，切到「Network／網路」分頁，再按 <kbd>⌘</kbd><kbd>R</kbd> 重新整理。</li>
+          <li>在清單最上面的 notebooklm.google.com 那一筆按右鍵，選「Copy → Copy as cURL」。</li>
+          <li>貼到下面的框裡，按「登入這個帳號」。</li>
+        </ol>
+        <p><strong>Safari：</strong>先到「設定 → 進階」勾選「顯示網頁開發者功能」，其餘步驟相同（右鍵選「拷貝為 cURL」）。</p>
+        <p class="muted small">這段內容等於你的 Google 登入，只會交給伺服器上的 nlm 保存，不會顯示在頁面或記錄裡。不要貼到別的地方。登入通常可用好幾個星期，失效時再做一次即可。</p>
+      </details>
+      <div class="row options">
+        <label>帳號名稱（英文、數字）<input id="accName" type="text" placeholder="例如 main" autocomplete="off"></label>
+        <label class="grow">顯示名稱（選填）<input id="accLabel" type="text" placeholder="例如 精舍帳號"></label>
+      </div>
+      <label>從瀏覽器複製的 cURL（或 Cookie）
+        <textarea id="accCookies" rows="5" autocomplete="off" spellcheck="false" placeholder="curl 'https://notebooklm.google.com/' -H ... -b '...'"></textarea>
+      </label>
+      <div class="row">
+        <button id="accAdd" type="button" class="primary">登入這個帳號</button>
+        <span id="accNote" class="muted small"></span>
+      </div>
+    </section>
+
     <section class="panel">
       <h2>伺服器設定</h2>
       <pre id="status" class="note">讀取中…</pre>

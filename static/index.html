@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GNQT 經文分段查詢</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/theme.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -14,13 +15,22 @@
     <button id="exportProject" type="button" class="ghost">匯出專案</button>
     <label class="ghost button">匯入專案<input id="importProject" type="file" accept=".json,application/json" hidden></label>
     <button id="resetAll" type="button" class="ghost danger">清除全部</button>
-    <a id="adminLink" class="ghost button" href="/admin" hidden>管理</a>
+    <label class="themewrap" title="主題">主題<select class="themepick" aria-label="主題"></select></label>
+    <a id="adminLink" class="ghost button" href="/admin" hidden>管理與經文庫</a>
   </header>
 
   <main>
     <!-- 1. 經文 -->
     <section class="panel" id="step1">
       <h2><span class="step">1</span>貼上經文並分段</h2>
+      <div class="row" id="libraryRow">
+        <label class="grow">從經文庫選
+          <select id="libraryPick"><option value="">（讀取中…）</option></select>
+        </label>
+        <button id="libraryLoad" type="button">載入這篇</button>
+        <button id="libraryRefresh" type="button" class="ghost">重新讀取</button>
+      </div>
+      <p id="libraryNote" class="muted small" hidden></p>
       <div class="row">
         <label class="grow">經名（文章標題）
           <input id="title" type="text" placeholder="例如：般若波羅蜜多心經">
@@ -56,6 +66,9 @@
     <section class="panel" id="step2">
       <h2><span class="step">2</span>送到 Gemini Notebook</h2>
       <div class="row">
+        <label id="accountWrap" hidden>Google 帳號
+          <select id="accountSelect"></select>
+        </label>
         <label class="grow">筆記本
           <select id="notebookSelect"><option value="">（讀取中…）</option></select>
         </label>

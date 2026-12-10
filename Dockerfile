@@ -10,6 +10,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     # nlm 的登入資料放在 /data/nlm（掛 volume，重開不會不見）
     NOTEBOOKLM_MCP_CLI_PATH=/data/nlm \
+    GNQT_LIBRARY_DIR=/data/library \
     # 容器裡沒有系統鑰匙圈，登入資料用檔案保存
     NLM_AUTH_STORAGE=file \
     # 容器裡沒有瀏覽器，關掉需要瀏覽器的自動重新登入
@@ -17,7 +18,7 @@ ENV PYTHONUNBUFFERED=1 \
     GNQT_HOST=0.0.0.0 \
     GNQT_PORT=8590 \
     GNQT_BACKEND=nlm \
-    GNQT_LOGIN_HINT="登入失效了：請在伺服器上照 README 的「在伺服器上登入 Google」重新匯入 cookies。"
+    GNQT_LOGIN_HINT="登入失效了：請到管理頁 /admin 的「Google 帳號」，用同一個帳號名稱重新登入。"
 
 RUN if [ "$INSTALL_NLM" = "true" ]; then \
         pip install "notebooklm-mcp-cli==${NLM_VERSION}"; \
@@ -28,7 +29,7 @@ RUN if [ "$INSTALL_NLM" = "true" ]; then \
     && chmod 700 /data/nlm
 
 WORKDIR /app
-COPY server.py gnqt_backends.py ./
+COPY server.py gnqt_backends.py gnqt_library.py gnqt_accounts.py ./
 COPY static ./static
 
 USER gnqt
