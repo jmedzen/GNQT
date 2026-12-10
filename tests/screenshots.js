@@ -58,7 +58,7 @@ async function main() {
       const page = await ctx.newPage();
       page.on("dialog", (d) => d.accept());
       await page.goto(BASE + "/");
-      await page.waitForSelector("#libraryPick optgroup");
+      await page.waitForSelector("#libraryPick optgroup", { state: "attached" });
       const id = await page.$eval("#libraryPick", (s) => [...s.options].find((o) => /心經/.test(o.textContent)).value);
       await page.selectOption("#libraryPick", id);
       await page.click("#libraryLoad");
